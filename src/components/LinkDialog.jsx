@@ -6,7 +6,7 @@ import { useRef, useEffect, useState, useId } from 'react';
 // Zwischenablage gern blockiert, und der Link waere weg. Hier steht der Link
 // immer sichtbar im Feld, kann markiert, kopiert oder geoeffnet werden.
 //
-// dialog: { kind: 'ok' | 'error' | 'info', title, url?, message?, notes?: string[], copied?: boolean }
+// dialog: { kind: 'ok' | 'error' | 'info' | 'confirm' | 'product-loading', title, url?, message?, notes?: string[], copied?: boolean }
 export default function LinkDialog({ dialog, onClose }) {
   var inputRef = useRef(null);
   var cancelRef = useRef(null);
@@ -30,6 +30,7 @@ export default function LinkDialog({ dialog, onClose }) {
   var isError = dialog.kind === 'error';
   var isConfirm = dialog.kind === 'confirm';
   var isInfo = dialog.kind === 'info'; // nur eine Meldung, kein Link
+  var isLoading = dialog.kind === 'product-loading';
 
   var copy = async function() {
     var url = dialog.url || '';
@@ -58,8 +59,12 @@ export default function LinkDialog({ dialog, onClose }) {
           <button className="modal-close" onClick={onClose} title="Schließen" aria-label="Schließen">×</button>
         </div>
         <div style={{ padding: '4px 20px 20px', overflowY: 'auto', minHeight: 0 }}>
-          {isError || isInfo || isConfirm ? (
-            <div style={{ fontSize: 13, lineHeight: 1.55, color: '#334155', whiteSpace: 'pre-wrap' }} role={isError ? 'alert' : 'status'}>{dialog.message}</div>
+          {isError || isInfo || isConfirm || isLoading ? (
+            <>
+              <div style={{ fontSize: 13, lineHeight: 1.55, color: '#334155', whiteSpace: 'pre-wrap' }} role={isError ? 'alert' : 'status'}>{dialog.message}</div>
+              {isLoading && <progress aria-label="Verarbeitete ASINs" value={dialog.progress.done} max={dialog.progress.total}
+                style={{ width: '100%', marginTop: 12 }} />}
+            </>
           ) : (
             <>
               <div style={{ display: 'flex', gap: 8 }}>
@@ -89,7 +94,7 @@ export default function LinkDialog({ dialog, onClose }) {
           )}
         </div>
         <div className="modal-footer" style={{flexShrink:0,padding:'12px 20px',margin:0}}>
-          <button ref={cancelRef} className="btn" onClick={onClose}>{isConfirm ? 'Abbrechen' : 'Schließen'}</button>
+          <button ref={cancelRef} className="btn" onClick={onClose}>{isConfirm || isLoading ? 'Abbrechen' : 'Schließen'}</button>
           {isConfirm && <button className="btn btn-primary" style={{background:'#b91c1c'}} onClick={dialog.onConfirm}>Bestehenden Store ersetzen</button>}
         </div>
       </div>
