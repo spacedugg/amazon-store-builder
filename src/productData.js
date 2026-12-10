@@ -3,30 +3,33 @@
 
 import { DOMAINS } from './constants';
 
+function list(value) { return Array.isArray(value) ? value : []; }
+
 // Alle ASINs, die im Store vorkommen: Kacheln, Hotspots, Produktauswahl und die Liste store.asins.
 export function gatherStoreAsins(store) {
   var seen = {};
   var out = [];
   function add(a) {
-    if (a && typeof a === 'string' && /^[A-Z0-9]{10}$/i.test(a) && !seen[a.toUpperCase()]) {
-      seen[a.toUpperCase()] = true; out.push(a.toUpperCase());
+    var raw = typeof a === 'string' ? a : a && a.asin;
+    var asin = typeof raw === 'string' ? raw.trim().toUpperCase() : '';
+    if (/^[A-Z0-9]{10}$/.test(asin) && !seen[asin]) {
+      seen[asin] = true;
+      out.push(asin);
     }
   }
-  (store.pages || []).forEach(function(pg) {
-    (pg.sections || []).forEach(function(sec) {
-      (sec.tiles || []).forEach(function(tl) {
-        (tl.asins || []).forEach(add);
+  list(store.pages).forEach(function(pg) {
+    list(pg?.sections).forEach(function(sec) {
+      list(sec?.tiles).forEach(function(tl) {
+        if (!tl) return;
+        list(tl.asins).forEach(add);
         add(tl.linkAsin);
-        (tl.hotspots || []).forEach(function(hs) { add(hs && hs.asin); });
-        var ps = tl.productSelector;
-        if (ps) {
-          (ps.asins || []).forEach(add);
-          (ps.products || []).forEach(function(x) { add(typeof x === 'string' ? x : x && x.asin); });
-        }
+        list(tl.hotspots).forEach(function(hs) { add(hs?.asin); });
+        list(tl.productSelector?.asins).forEach(add);
+        list(tl.productSelector?.products).forEach(add);
       });
     });
   });
-  (store.asins || []).forEach(function(a) { add(typeof a === 'string' ? a : a && a.asin); });
+  list(store.asins).forEach(add);
   return out;
 }
 
@@ -37,7 +40,7 @@ export function productIsComplete(p) {
 
 export function missingProductAsins(store) {
   var map = {};
-  (store.products || []).forEach(function(p) { if (p && p.asin) map[String(p.asin).toUpperCase()] = p; });
+  list(store.products).forEach(function(p) { if (p && p.asin) map[String(p.asin).toUpperCase()] = p; });
   return gatherStoreAsins(store).filter(function(a) { return !productIsComplete(map[a]); });
 }
 
@@ -54,50 +57,88 @@ export function productDataWarning(store) {
     : '';
 }
 
-// Holt die Daten in kleinen Paketen, damit ein Fehler nicht alles kostet.
-// onProgress({ done, total }) wird nach jedem Paket gerufen. Gibt { products, failed } zurueck.
+// The toolbar job reports progress; other callers fetch independently.
+let toolbarJob = null;
+
+export function cancelToolbarProductLoad() {
+  toolbarJob?.abort();
+}
+
 export async function fetchProductData(asins, marketplace, onProgress) {
-  asins = Array.from(new Set(asins.map(function(a) { return String(a).trim().toUpperCase(); })));
-  var domain = DOMAINS[marketplace] || DOMAINS.de;
-  var products = [];
-  var failed = [];
-  var failures = [];
-  var seen = {};
-  var CHUNK = 12;
-  for (var i = 0; i < asins.length; i += CHUNK) {
-    var part = asins.slice(i, i + CHUNK);
-    try {
-      var resp = await fetch('/api/amazon-search', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ asins: part, domain: domain }),
-      });
-      if (!resp.ok) {
-        var e = await resp.json().catch(function() { return {}; });
-        throw new Error((e.error || 'Abruf fehlgeschlagen') + (e.hint ? ' ' + e.hint : ''));
-      }
-      var json = await resp.json();
-      var got = (json.products || []).filter(function(p) {
-        var asin = p && String(p.asin || '').toUpperCase();
-        if (part.indexOf(asin) === -1 || !productIsComplete(p) || seen[asin]) return false;
-        seen[asin] = true;
-        return true;
-      });
-      products = products.concat(got);
-      var gotAsins = {};
-      got.forEach(function(p) { gotAsins[String(p.asin).toUpperCase()] = true; });
-      part.forEach(function(a) {
-        if (gotAsins[a]) return;
-        failed.push(a);
-        var detail = (json.failed || []).find(function(f) { return String(f.asin || '').toUpperCase() === a; });
-        failures.push({ asin: a, reason: detail && detail.reason || 'Keine vollstaendigen Produktdaten erhalten.' });
-      });
-    } catch (err) {
-      part.forEach(function(a) { failed.push(a); failures.push({ asin: a, reason: err.message || 'Abruf fehlgeschlagen.' }); });
-    }
-    if (onProgress) onProgress({ done: Math.min(asins.length, i + CHUNK), total: asins.length });
+  const job = onProgress ? new AbortController() : null;
+  if (job) toolbarJob = job;
+  try {
+    return await fetchProductBatches(asins, marketplace, onProgress, job?.signal);
+  } finally {
+    if (toolbarJob === job) toolbarJob = null;
   }
-  return { products: products, failed: failed, failures: failures };
+}
+
+// Bounded requests keep a slow batch from blocking the entire interface.
+async function fetchProductBatches(asins, marketplace, onProgress, signal) {
+  asins = Array.from(new Set(asins.map(a => String(a).trim().toUpperCase())));
+  const domain = DOMAINS[marketplace] || DOMAINS.de;
+  const products = [], failed = [], failures = [];
+  const chunkSize = 12;
+  const processed = new Set();
+  let next = 0, done = 0, stopped = false;
+
+  async function worker() {
+    while (next < asins.length && !signal?.aborted && !stopped) {
+      const part = asins.slice(next, next + chunkSize);
+      next += part.length;
+      const timeout = AbortSignal.timeout(290000);
+      try {
+        const resp = await fetch('/api/amazon-search', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ asins: part, domain }),
+          signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+        });
+        if (!resp.ok) {
+          const error = await resp.json().catch(() => ({}));
+          if (signal && ([401, 403, 429].includes(resp.status) || error.error === 'BRIGHT_DATA_API_KEY not configured')) stopped = true;
+          throw new Error((error.error === 'BRIGHT_DATA_API_KEY not configured'
+            ? 'Der Produktdaten-Dienst ist nicht eingerichtet.'
+            : error.error || 'Abruf fehlgeschlagen (HTTP ' + resp.status + ').') + (error.hint ? ' ' + error.hint : ''));
+        }
+        const json = await resp.json();
+        if (signal?.aborted) return;
+        const got = new Map();
+        list(json.products).forEach(p => {
+          const asin = String(p?.asin || '').toUpperCase();
+          if (part.includes(asin) && productIsComplete(p) && !got.has(asin)) got.set(asin, p);
+        });
+        for (const asin of part) {
+          if (got.has(asin)) {
+            products.push(got.get(asin));
+          } else {
+            const detail = list(json.failed).find(f => String(f?.asin || '').toUpperCase() === asin);
+            failed.push(asin);
+            failures.push({ asin, reason: detail?.reason || 'Keine vollständigen Produktdaten erhalten.' });
+          }
+        }
+      } catch (error) {
+        if (signal?.aborted) return;
+        const reason = timeout.aborted ? 'Zeitüberschreitung beim Laden der Produktdaten.' : error.message || 'Abruf fehlgeschlagen.';
+        part.forEach(asin => { failed.push(asin); failures.push({ asin, reason }); });
+      }
+      part.forEach(asin => processed.add(asin));
+      done += part.length;
+      onProgress?.({ done, total: asins.length, loaded: products.length });
+    }
+  }
+
+  const workers = Math.min(signal ? 3 : 1, Math.ceil(asins.length / chunkSize));
+  await Promise.all(Array.from({ length: workers }, worker));
+  const remaining = asins.filter(asin => !processed.has(asin));
+  if (remaining.length) {
+    failed.push(...remaining);
+    failures.push({ asin: remaining.length + ' offene ASINs', reason: signal?.aborted
+      ? 'Abruf abgebrochen. Bereits geladene Produkte bleiben erhalten.'
+      : 'Wegen eines Dienstfehlers noch nicht abgefragt.' });
+  }
+  return { products, failed, failures };
 }
 
 export function formatProductFailures(failures) {
