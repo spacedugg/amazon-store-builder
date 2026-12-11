@@ -3,35 +3,8 @@
 
 import { DOMAINS } from './constants';
 
-function list(value) { return Array.isArray(value) ? value : []; }
-
-// Alle ASINs, die im Store vorkommen: Kacheln, Hotspots, Produktauswahl und die Liste store.asins.
-export function gatherStoreAsins(store) {
-  var seen = {};
-  var out = [];
-  function add(a) {
-    var raw = typeof a === 'string' ? a : a && a.asin;
-    var asin = typeof raw === 'string' ? raw.trim().toUpperCase() : '';
-    if (/^[A-Z0-9]{10}$/.test(asin) && !seen[asin]) {
-      seen[asin] = true;
-      out.push(asin);
-    }
-  }
-  list(store.pages).forEach(function(pg) {
-    list(pg?.sections).forEach(function(sec) {
-      list(sec?.tiles).forEach(function(tl) {
-        if (!tl) return;
-        list(tl.asins).forEach(add);
-        add(tl.linkAsin);
-        list(tl.hotspots).forEach(function(hs) { add(hs?.asin); });
-        list(tl.productSelector?.asins).forEach(add);
-        list(tl.productSelector?.products).forEach(add);
-      });
-    });
-  });
-  list(store.asins).forEach(add);
-  return out;
-}
+import { gatherStoreAsins, list } from './productAsins.mjs';
+export { gatherStoreAsins } from './productAsins.mjs';
 
 // Fehlt noch etwas fuer die Anzeige? Aeltere Abrufe kannten den Preis noch nicht (kein Feld "price").
 export function productIsComplete(p) {
@@ -158,5 +131,3 @@ export function mergeProducts(existing, fresh) {
   (fresh || []).forEach(function(p) { if (p && p.asin) { if (!map[p.asin]) order.push(p.asin); map[p.asin] = p; } });
   return order.map(function(a) { return map[a]; });
 }
-
-

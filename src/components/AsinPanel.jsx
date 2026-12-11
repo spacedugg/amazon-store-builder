@@ -1,11 +1,8 @@
-import { useState } from 'react';
 import { t } from '../i18n';
-import { formatProductFailures, gatherStoreAsins, productIsComplete } from '../productData';
+import { gatherStoreAsins, productIsComplete } from '../productData';
 
-export default function AsinPanel({ asins, pages, products, requestedAsins, onClose, onScrape, uiLang }) {
+export default function AsinPanel({ asins, pages, products, onClose, onStartProductLoad, uiLang }) {
   asins = (asins || []).map(function(a) { return typeof a === 'string' ? {asin:a.toUpperCase()} : Object.assign({}, a, {asin:String(a && a.asin || '').toUpperCase()}); }).filter(function(a) { return /^[A-Z0-9]{10}$/.test(a.asin); });
-  var [scraping, setScraping] = useState(false);
-  var [scrapeMsg, setScrapeMsg] = useState('');
   // Build usage map
   var used = {};
   var pageMap = {};
@@ -56,39 +53,11 @@ export default function AsinPanel({ asins, pages, products, requestedAsins, onCl
             </div>
           </div>
           <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-            {onScrape && (
-              <button
-                className="btn btn-primary"
-                disabled={scraping}
-                onClick={async function() {
-                  var list = allRequested;
-                  if (list.length === 0) { setScrapeMsg('Keine ASINs zum Scrapen gefunden'); return; }
-                  setScraping(true);
-                  setScrapeMsg('Lade ' + list.length + ' ASINs von Amazon, kann mehrere Minuten dauern...');
-                  try {
-                    var result = await onScrape(list);
-                    var success = result && result.success || 0;
-                    var failed = result && result.failed || 0;
-                    setScrapeMsg((success ? 'Geladen: ' : 'Fehler: ') + success + ' von ' + list.length + ' ASINs' + (failed ? '\n\nNicht geladen:\n' + formatProductFailures(result.failures) : ''));
-                  } catch (e) {
-                    setScrapeMsg('Fehler: ' + e.message);
-                  } finally {
-                    setScraping(false);
-                  }
-                }}
-                style={{ fontSize: 11, padding: '5px 12px' }}>
-                {scraping ? 'Lade...' : 'Produktdaten laden'}
-              </button>
-            )}
+            {onStartProductLoad && <button type="button" className="btn btn-primary" onClick={onStartProductLoad}
+              style={{ fontSize: 11, padding: '5px 12px' }}>Produktdaten laden</button>}
             <button className="btn" onClick={onClose}>{t('asins.close', uiLang)}</button>
           </div>
         </div>
-        {scrapeMsg && (
-          <div style={{ padding: '6px 16px', background: scrapeMsg.indexOf('Fehler') === 0 ? '#fee2e2' : '#dcfce7', borderBottom: '1px solid #e2e8f0', fontSize: 11, whiteSpace: 'pre-wrap', maxHeight: 180, overflowY: 'auto', color: scrapeMsg.indexOf('Fehler') === 0 ? '#991b1b' : '#166534' }}>
-            {scrapeMsg}
-          </div>
-        )}
-
         <div className="modal-scroll-body">
           {/* Failed ASINs */}
           {failedCount > 0 && (
@@ -132,4 +101,3 @@ export default function AsinPanel({ asins, pages, products, requestedAsins, onCl
     </div>
   );
 }
-

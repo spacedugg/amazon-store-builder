@@ -26,7 +26,9 @@ import BriefingView from './components/BriefingView';
 import CustomerPreview from './components/CustomerPreview';
 import AdminAnalyze from './components/AdminAnalyze';
 import AdminScrapingTest from './components/AdminScrapingTest';
-import { missingProductAsins, missingUsedProductAsins, productDataWarning, fetchProductData, formatProductFailures, mergeProducts, gatherStoreAsins } from './productData';
+import { missingUsedProductAsins, productDataWarning, productIsComplete, mergeProducts } from './productData';
+import useStoreProductJob from './useStoreProductJob';
+import StoreProductStatus from './StoreProductStatus';
 import { introducedLimitErrors, storeLimitErrors, collectionContentErrors } from './storeRules.mjs';
 
 var EMPTY_STORE = { brandName: '', marketplace: 'de', products: [], asins: [], pages: [], brandTone: '', brandStory: '', headerBanner: null, headerBannerMobile: null, headerBannerColor: '', category: 'generic', googleDriveUrl: '' };
@@ -240,7 +242,6 @@ export default function App() {
   var [restoringStore, setRestoringStore] = useState(function() { var last = getSessionStore(); return !!(last && last.storeId); });
   var [warnings, setWarnings] = useState([]);
   var [viewMode, setViewMode] = useState('desktop');
-  var [requestedAsins, setRequestedAsins] = useState([]);
   var [returningToOverview, setReturningToOverview] = useState(false);
   var [showExport, setShowExport] = useState(false);
   // Link/Fehler Dialog fuer Customer Link und Export (statt alert/prompt, siehe LinkDialog.jsx)
@@ -1457,7 +1458,6 @@ export default function App() {
     setCurPage(firstPageId);
     setSel(null);
     setWarnings([]);
-    setRequestedAsins([]);
     setStoreId(null);
     setShareToken(null);
     storeIdRef.current = null;
@@ -1483,7 +1483,6 @@ export default function App() {
     setCurPage(imported.pages[0] ? imported.pages[0].id : '');
     setSel(null);
     setWarnings([]);
-    setRequestedAsins(imported.asins.map(function(a) { return a.asin; }));
     setStoreId(null);
     setShareToken(null);
     storeIdRef.current = null;
@@ -1758,44 +1757,20 @@ export default function App() {
   // Der Link zeigt den zuletzt gespeicherten Stand sofort. Ein neuer Stand
   // wird mit Speichern veroeffentlicht; fehlende Produktdaten blockieren keine Bildkorrekturen.
   var [customerSaveProgress, setCustomerSaveProgress] = useState(null);
-  // Bild, Titel und Preis der ASINs von Amazon holen (Bright Data) und in store.products ablegen.
-  // Holt nur, was noch fehlt. Gibt den Store mit den neuen Produkten zurueck, damit der Aufrufer
-  // ihn sofort speichern kann, ohne auf das naechste Rendern zu warten.
-  var loadMissingProducts = async function(current) {
-    var missing = missingProductAsins(current);
-    if (!missing.length) return { store: current, loaded: 0, failed: [], missing: 0 };
-    setCustomerSaveProgress({ stage: 'products', done: 0, total: missing.length });
-    var res = await fetchProductData(missing, current.marketplace, function(p) {
-      setCustomerSaveProgress({ stage: 'products', done: p.done, total: p.total });
+  var [productStatusOpen, setProductStatusOpen] = useState(false);
+  var productJob = useStoreProductJob(storeId, shareToken, !showOverview && !restoringStore, function(products, market) {
+    var context = storeContextRef.current;
+    setStore(function(current) {
+      if (context !== storeContextRef.current || (current.marketplace || 'de') !== market) return current;
+      var complete = new Set((current.products || []).filter(productIsComplete).map(function(p) { return p.asin; }));
+      var newer = products.filter(function(p) { return !complete.has(p.asin); });
+      return newer.length ? Object.assign({}, current, { products: mergeProducts(current.products, newer) }) : current;
     });
-    var next = Object.assign({}, current, { products: mergeProducts(current.products, res.products) });
-    setStoreWithUndo(function(s) { return Object.assign({}, s, { products: mergeProducts(s.products, res.products) }); });
-    return { store: next, loaded: res.products.length, failed: res.failed, failures: res.failures, missing: missing.length };
-  };
-
-  var handleLoadProducts = async function() {
-    var title = 'Produktdaten laden';
-    var total = gatherStoreAsins(store).length;
-    if (!total) {
-      setLinkDialog({ kind: 'info', title: title, message: 'In diesem Store sind noch keine ASINs hinterlegt.' });
-      return;
-    }
-    try {
-      var r = await loadMissingProducts(store);
-      setCustomerSaveProgress(null);
-      if (!r.missing) {
-        setLinkDialog({ kind: 'info', title: title, message: 'Alle ' + total + ' ASINs haben schon Bild und Preis. Es gibt nichts nachzuladen.' });
-        return;
-      }
-      var msg = r.loaded + ' von ' + r.missing + ' ASINs geladen.';
-      if (r.loaded) msg += ' Die geladenen Produkte stehen jetzt in der Vorschau.';
-      if (r.failed.length) msg += '\n\nNicht geladen:\n' + formatProductFailures(r.failures);
-      if (r.loaded) msg += '\n\nDamit der Kunde sie sieht, klicke noch auf „Speichern“.';
-      setLinkDialog({ kind: r.loaded ? 'info' : 'error', title: title, message: msg });
-    } catch (e) {
-      setCustomerSaveProgress(null);
-      setLinkDialog({ kind: 'error', title: title, message: 'Die Produktdaten konnten nicht geladen werden.\n\n' + (e && e.message ? e.message : 'Unbekannter Fehler') });
-    }
+  });
+  useEffect(function() { setProductStatusOpen(false); }, [storeId, showOverview]);
+  var handleLoadProducts = function() {
+    setProductStatusOpen(true);
+    if (!productJob.running) productJob.start();
   };
 
   var showCustomerLink = function(token, brandName, notes) {
@@ -2036,6 +2011,8 @@ export default function App() {
         onRedo={handleRedo}
         canRedo={redoStackRef.current.length > 0}
         onLoadProducts={store.pages.length > 0 ? handleLoadProducts : null}
+        onOpenProductStatus={productJob.job || productJob.busy ? function() { setProductStatusOpen(true); } : null}
+        productLoadRunning={Boolean(productJob.running)}
         onFolderImageUpload={handleFolderImageUpload}
         onRemoveAllImages={handleRemoveAllImages}
         folderInputRef={folderInputRef}
@@ -2164,16 +2141,8 @@ export default function App() {
           asins={store.asins || []}
           pages={store.pages}
           products={store.products}
-          requestedAsins={requestedAsins}
           onClose={function() { setShowAsins(false); }}
-          onScrape={async function(asinList) {
-            setRequestedAsins(asinList);
-            var result = await fetchProductData(asinList, store.marketplace);
-            setStoreWithUndo(function(s) {
-              return Object.assign({}, s, { products: mergeProducts(s.products, result.products) });
-            });
-            return { success: result.products.length, failed: result.failed.length, failures: result.failures };
-          }}
+          onStartProductLoad={function() { setShowAsins(false); handleLoadProducts(); }}
           uiLang={uiLang}
         />
       )}
@@ -2187,6 +2156,8 @@ export default function App() {
         />
       )}
 
+      {productStatusOpen && <StoreProductStatus load={productJob} onClose={function() { setProductStatusOpen(false); }} />}
+
       {/* Hidden file input for header banner upload */}
       <input ref={headerBannerInputRef} type="file" accept="image/*"
         style={{ display: 'none' }}
@@ -2194,8 +2165,3 @@ export default function App() {
     </div>
   );
 }
-
-
-
-
-
