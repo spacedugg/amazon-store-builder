@@ -71,6 +71,12 @@
     },
     "api/brand-story-zip-analysis.js": {
       "maxDuration": 120
+    },
+    "api/product-load-cron.js": {
+      "maxDuration": 300
+    },
+    "api/product-load.js": {
+      "maxDuration": 30
     }
   },
   "rewrites": [
@@ -81,6 +87,12 @@
     {
       "source": "/(.*)",
       "destination": "/index.html"
+    }
+  ],
+  "crons": [
+    {
+      "path": "/api/product-load-cron",
+      "schedule": "* * * * *"
     }
   ]
 }

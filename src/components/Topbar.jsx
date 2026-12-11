@@ -1,8 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
 import StoreDriveExport from './StoreDriveExport';
-import LinkDialog from './LinkDialog';
-import { cancelToolbarProductLoad } from '../productData';
 import StoreReferenceLibraryButton from './StoreReferenceLibrary';
 
 function ToolbarIcon({ name }) {
@@ -109,13 +106,11 @@ function saveMessage(progress, status) {
 export default function Topbar({
   onEditDesignDirection, onUseStoreExamples, store, savedStoreId, onExport, onSave, manualSaveProgress,
   viewMode, onToggleView, onNewStore, onPatchImport, onUndo, canUndo, onRedo, canRedo,
-  onLoadProducts, onFolderImageUpload, onRemoveAllImages, folderInputRef, autoSaveStatus,
+  onLoadProducts, onOpenProductStatus, productLoadRunning, onFolderImageUpload, onRemoveAllImages, folderInputRef, autoSaveStatus,
   onCopyCustomerLink, customerSaveProgress, folderUploadProgress, onChangeBrandName,
   onShowFeedback, feedbackNew, onShowStores, returningToOverview,
 }) {
   const [renaming, setRenaming] = useState(false);
-  const [cancellingProducts, setCancellingProducts] = useState(false);
-  const loadingProducts = customerSaveProgress?.stage === 'products';
   const status = saveMessage(manualSaveProgress, autoSaveStatus);
   const folderStatus = folderUploadProgress
     ? `${folderUploadProgress.uploaded || 0} von ${folderUploadProgress.total} Bildern hochgeladen`
@@ -140,7 +135,7 @@ export default function Topbar({
               <input type="file" ref={folderInputRef} hidden webkitdirectory="" directory="" multiple
                 onChange={event => { onFolderImageUpload(event.target.files); event.target.value = ''; }} />
             )}
-            <span className="store-toolbar-status" aria-live="polite">{loadingProducts ? 'Produktdaten werden geladen …' : customerSaveProgress ? 'Kundenlink wird erstellt …' : folderStatus || status}</span>
+            <span className="store-toolbar-status" aria-live="polite">{productLoadRunning ? 'Produktdaten laufen im Hintergrund …' : customerSaveProgress ? 'Kundenlink wird erstellt …' : folderStatus || status}</span>
             {onToggleView && (
               <div className="view-toggle" role="group" aria-label="Vorschauansicht">
                 {[['desktop', 'Desktop-Ansicht'], ['mobile', 'Mobilansicht']].map(([mode, label]) => (
@@ -179,8 +174,8 @@ export default function Topbar({
                 onFolderImageUpload && { id: 'upload', label: folderStatus || 'Bilder hochladen', onClick: () => folderInputRef.current?.click(), disabled: !!folderUploadProgress },
                 { label: 'Bilder nach Drive', ...drive },
                 onPatchImport && { label: 'Mit Claude bearbeiten', onClick: onPatchImport },
-                onLoadProducts && { label: 'Produktdaten laden', disabled: loadingProducts,
-                  onClick: () => { setCancellingProducts(false); onLoadProducts(); } },
+                onLoadProducts && { label: productLoadRunning ? 'Produktabruf anzeigen' : 'Produktdaten laden', onClick: onLoadProducts },
+                !productLoadRunning && onOpenProductStatus && { label: 'Status des letzten Produktabrufs', onClick: onOpenProductStatus },
                 onChangeBrandName && { label: 'Store-Name ändern', onClick: () => setRenaming(true) },
                 onRemoveAllImages && { label: 'Alle Bilder entfernen', danger: true, onClick: onRemoveAllImages },
               ]} />} />
@@ -190,16 +185,6 @@ export default function Topbar({
         )}
       </div>
 
-      {loadingProducts && createPortal(
-        <LinkDialog dialog={{
-          kind: 'product-loading',
-          title: 'Produktdaten laden',
-          message: cancellingProducts ? 'Produktabruf wird abgebrochen …'
-            : customerSaveProgress.done + ' von ' + customerSaveProgress.total + ' ASINs verarbeitet.',
-          progress: customerSaveProgress,
-        }} onClose={() => { setCancellingProducts(true); cancelToolbarProductLoad(); }} />,
-        document.body
-      )}
       {renaming && <BrandNameDialog brandName={store.brandName} onSave={onChangeBrandName} onClose={() => setRenaming(false)} />}
     </div>
   );
