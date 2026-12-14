@@ -316,7 +316,7 @@ export default function App() {
   // ungewollt einen zweiten Datenbankeintrag anlegen.
   var storeIdRef = useRef(null);
   var shareTokenRef = useRef(null);
-  var savedBrandNameRef = useRef('');
+  var savedCustomerRef = useRef({ brandName: '', mobileEnabled: true });
   useEffect(function() { storeIdRef.current = storeId; }, [storeId]);
   useEffect(function() { shareTokenRef.current = shareToken; }, [shareToken]);
 
@@ -330,12 +330,19 @@ export default function App() {
     var onProgress = opts && opts.onProgress;
     var p = saveQueueRef.current.catch(function() {}).then(async function() {
       if (context !== storeContextRef.current) return {result:{superseded:true},savedStore:targetStore};
-      var preparedStore = targetStore;
       // Bearbeitungen sichern darf nicht vom externen Produktabruf abhaengen.
       // Fehlende Daten bleiben als Hinweis sichtbar; Nachladen ist eine eigene Aktion.
       if (useShareToken && currentStoreRef.current !== targetStore) {
         throw new Error('Der Store wurde waehrend des Speicherns geaendert. Bitte erneut speichern, damit die Kunden-Vorschau den aktuellen Stand enthaelt.');
       }
+      // A regular save (including after Undo) keeps the published device setting.
+      var mobileEnabled = opts?.customerPreviewMobile;
+      if (mobileEnabled === undefined && shareTokenRef.current && storeIdRef.current) {
+        mobileEnabled = savedCustomerRef.current.mobileEnabled;
+      }
+      var preparedStore = typeof mobileEnabled === 'boolean' && mobileEnabled !== targetStore.customerPreviewMobile
+        ? { ...targetStore, customerPreviewMobile: mobileEnabled }
+        : targetStore;
       var tokenArg = useShareToken ? shareTokenRef.current : null;
       var grant = replacementGrantRef.current;
       var result;
@@ -358,7 +365,12 @@ export default function App() {
       var result = saved.result;
       if (result && result.id) {
         storeIdRef.current = result.id;
-        savedBrandNameRef.current = saved.savedStore.brandName || '';
+        if (!result.offline) {
+          savedCustomerRef.current = {
+            brandName: saved.savedStore.brandName || '',
+            mobileEnabled: saved.savedStore.customerPreviewMobile !== false,
+          };
+        }
         // Setze die State Variable auf die vom Server zurückgegebene ID.
         // Wenn der Server beim Save den kryptischen Initial Identifier durch
         // den Brand Slug ersetzt, wird der neue Wert hier übernommen, damit
@@ -471,7 +483,7 @@ export default function App() {
     loadStore(session.storeId).then(function(result) {
       if (result && result.data && result.data.pages && result.data.pages.length > 0) {
         setStore(refreshImageRefs(result.data));
-        savedBrandNameRef.current = result.data.brandName || '';
+        savedCustomerRef.current = { brandName: result.data.brandName || '', mobileEnabled: result.data.customerPreviewMobile !== false };
         setStoreId(session.storeId);
         storeIdRef.current = session.storeId;
         if (result.shareToken) {
@@ -1331,7 +1343,7 @@ export default function App() {
       replacementGrantRef.current = null;
       storeIdRef.current = null;
       shareTokenRef.current = null;
-      savedBrandNameRef.current = '';
+      savedCustomerRef.current = { brandName: '', mobileEnabled: true };
       setStoreId(null);
       setShareToken(null);
       setSessionStore(null);
@@ -1348,7 +1360,7 @@ export default function App() {
     replacementGrantRef.current = null;
     storeIdRef.current = id;
     shareTokenRef.current = result.shareToken || null;
-    savedBrandNameRef.current = result.data.brandName || '';
+    savedCustomerRef.current = { brandName: result.data.brandName || '', mobileEnabled: result.data.customerPreviewMobile !== false };
     setStore(refreshImageRefs(result.data));
     setStoreId(id);
     setShareToken(result.shareToken || null);
@@ -1365,7 +1377,7 @@ export default function App() {
       replacementGrantRef.current = null;
       storeIdRef.current = null;
       shareTokenRef.current = null;
-      savedBrandNameRef.current = '';
+      savedCustomerRef.current = { brandName: '', mobileEnabled: true };
       setStoreId(null);
       setShareToken(null);
       setStore(refreshImageRefs(data));
@@ -1396,7 +1408,7 @@ export default function App() {
     setShareToken(null);  // Designer Token wird beim nächsten Save neu erzeugt, falls Export gedrückt wird
     storeIdRef.current = null;
     shareTokenRef.current = null;
-    savedBrandNameRef.current = '';
+    savedCustomerRef.current = { brandName: '', mobileEnabled: true };
     setShowOverview(false);
     alert('Rescue JSON geladen. Bitte einmal manuell speichern, sobald der Image Auslagerungs Fix live ist.');
   };
@@ -1412,7 +1424,7 @@ export default function App() {
       setShareToken(result.shareToken || null);
       storeIdRef.current = result.id;
       shareTokenRef.current = result.shareToken || null;
-      savedBrandNameRef.current = result.data.brandName || '';
+      savedCustomerRef.current = { brandName: result.data.brandName || '', mobileEnabled: result.data.customerPreviewMobile !== false };
       setCurPage(result.data.pages && result.data.pages[0] ? result.data.pages[0].id : '');
       setSel(null);
       setShowOverview(false);
@@ -1462,7 +1474,7 @@ export default function App() {
     setShareToken(null);
     storeIdRef.current = null;
     shareTokenRef.current = null;
-    savedBrandNameRef.current = '';
+    savedCustomerRef.current = { brandName: '', mobileEnabled: true };
     setShowNewStoreModal(false);
     setShowOverview(false);
   };
@@ -1487,7 +1499,7 @@ export default function App() {
     setShareToken(null);
     storeIdRef.current = null;
     shareTokenRef.current = null;
-    savedBrandNameRef.current = '';
+    savedCustomerRef.current = { brandName: '', mobileEnabled: true };
     setShowNewStoreModal(false);
     setShowOverview(false);
   };
@@ -1773,12 +1785,13 @@ export default function App() {
     if (!productJob.running) productJob.start();
   };
 
-  var showCustomerLink = function(token, brandName, notes) {
-    var slug = brandToSlug(brandName);
+  var showCustomerLink = function(token, notes) {
+    var slug = brandToSlug(savedCustomerRef.current.brandName);
     var url = shareBaseUrl() + (slug ? '/' + slug : '/customer/' + token);
     // Der Dialog erscheint sofort. Clipboard-Zugriff kann im iframe blockiert
     // oder verzögert sein und darf die Anzeige nicht aufhalten.
-    setLinkDialog({ kind: 'ok', title: 'Customer Preview Link', url: url, notes: notes || [], copied: false });
+    var previewModeNote = savedCustomerRef.current.mobileEnabled ? 'Freigegeben: Desktop und Mobil.' : 'Freigegeben: nur Desktop.';
+    setLinkDialog({ kind: 'ok', title: 'Kundenlink', url: url, notes: [previewModeNote].concat(notes || []), copied: false });
     try {
       Promise.resolve(navigator.clipboard.writeText(url)).then(function() {
         setLinkDialog(function(d) { return d && d.url === url ? Object.assign({}, d, { copied: true }) : d; });
@@ -1786,51 +1799,65 @@ export default function App() {
     } catch (e) { /* Zwischenablage im iframe nicht verfügbar */ }
   };
 
-  var handleCopyCustomerLink = async function() {
-    var dlgTitle = 'Customer Preview Link';
-    if (!store.pages.length) {
+  var handleCopyCustomerLink = function() {
+    var published = !!(shareTokenRef.current && storeIdRef.current);
+    setLinkDialog({
+      kind: 'customer-options',
+      title: 'Kundenlink',
+      published: published,
+      mobileEnabled: published ? savedCustomerRef.current.mobileEnabled : store.customerPreviewMobile !== false,
+      onShare: publishCustomerLink,
+    });
+  };
+
+  var publishCustomerLink = async function(mobileEnabled) {
+    var dlgTitle = 'Kundenlink';
+    var targetStore = currentStoreRef.current;
+    if (!targetStore.pages.length) {
       setLinkDialog({ kind: 'error', title: dlgTitle, message: 'Bitte erst einen Store anlegen.' });
       return;
     }
-    var problems = storeLimitErrors(store).concat(collectionContentErrors(store));
+    var problems = storeLimitErrors(targetStore).concat(collectionContentErrors(targetStore));
     if (problems.length) {
       setLinkDialog({ kind: 'error', title: dlgTitle, message: 'Bitte vor dem Erstellen des Kunden-Preview-Links beheben:\n\n' + problems.join('\n') });
       return;
     }
-    if (shareTokenRef.current && storeIdRef.current) {
-      var pendingProducts = missingUsedProductAsins(store);
+    if (shareTokenRef.current && storeIdRef.current && mobileEnabled === savedCustomerRef.current.mobileEnabled) {
+      var pendingProducts = missingUsedProductAsins(targetStore);
       var message = pendingProducts.length
-        ? productDataWarning(store) + ' Der Link zeigt den zuletzt gespeicherten Stand.'
+        ? productDataWarning(targetStore) + ' Der Link zeigt den zuletzt gespeicherten Stand.'
         : 'Der Link zeigt den zuletzt gespeicherten Stand. Neue Änderungen mit „Speichern“ veröffentlichen.';
-      showCustomerLink(shareTokenRef.current, savedBrandNameRef.current, [message]);
+      showCustomerLink(shareTokenRef.current, [message]);
       return;
     }
-    console.log('[Customer] Start, store has', (store.pages || []).length, 'pages');
+    setLinkDialog(null);
     setCustomerSaveProgress({ stage: 'extract' });
     try {
       // Bilder werden vor dem Freigeben gesichert. Fehlende Produktdaten
       // werden separat nachgeladen und duerfen die Speicherung nicht blockieren.
-      var result = await persistStore(store, {
+      var result = await persistStore(targetStore, {
         includeShareToken: true,
+        customerPreviewMobile: mobileEnabled,
         onProgress: function(p) {
-          console.log('[Customer] Progress', p);
           setCustomerSaveProgress(p);
         },
       });
-      console.log('[Customer] persistStore result', result);
-      setCustomerSaveProgress(null);
-      if (!result || !result.shareToken) {
+      if (result?.superseded) return;
+      if (!result || result.offline || !result.shareToken) {
         setLinkDialog({
           kind: 'error', title: dlgTitle,
           message: (result && result.offline
-            ? 'Der Server war nicht erreichbar. Der Store ist nur lokal im Browser gesichert, deshalb gibt es noch keinen Link.'
+            ? 'Der Server war nicht erreichbar. Die Freigabe wurde nicht veröffentlicht.'
             : 'Der Server hat keinen Link zurückgegeben.') +
-            '\n\nBitte kurz warten und noch einmal auf Customer klicken. Dein Stand bleibt im Tab erhalten.',
+            '\n\nBitte kurz warten und noch einmal auf „Kundenlink“ klicken. Dein Stand bleibt im Tab erhalten.',
         });
         return;
       }
+      setStore(function(current) {
+        return { ...current, customerPreviewMobile: mobileEnabled };
+      });
       var notes = [];
-      var productWarning = productDataWarning(store);
+      var productWarning = productDataWarning(targetStore);
       if (productWarning) notes.push(productWarning);
       if (result.imagesUploaded > 0 || (result.imagesSkipped || 0) > 0) {
         notes.push('Bilder: ' + (result.imagesUploaded || 0) + ' neu hochgeladen, ' + (result.imagesSkipped || 0) + ' bereits in DB.');
@@ -1842,15 +1869,16 @@ export default function App() {
         warn += '\nSave erneut versuchen, dann landen die fehlenden Bilder auch im Customer Preview.';
         notes.push(warn);
       }
-      showCustomerLink(result.shareToken, savedBrandNameRef.current, notes);
+      showCustomerLink(result.shareToken, notes);
     } catch (e) {
-      console.error('[Customer] Fehler im handleCopyCustomerLink', e);
-      setCustomerSaveProgress(null);
+      console.error('[Customer] Fehler beim Veröffentlichen des Kundenlinks', e);
       setLinkDialog({
         kind: 'error', title: dlgTitle,
         message: 'Speichern fehlgeschlagen.\n\nFehler: ' + (e && e.message ? e.message : 'unbekannt') +
           '\n\nDein lokaler Stand bleibt im Tab erhalten. Bitte erneut versuchen. Falls es bleibt: Browser Console (F12) öffnen, dort steht der Stack Trace.',
       });
+    } finally {
+      setCustomerSaveProgress(null);
     }
   };
 
@@ -1889,7 +1917,7 @@ export default function App() {
         setLinkDialog({
           kind: 'error', title: dlgTitle,
           message: (result && result.offline
-            ? 'Der Server war nicht erreichbar. Der Store ist nur lokal im Browser gesichert, deshalb gibt es noch keinen Link.'
+            ? 'Der Server war nicht erreichbar. Die Freigabe wurde nicht veröffentlicht.'
             : 'Der Server hat keinen Link zurückgegeben.') + '\n\nBitte kurz warten und noch einmal auf Export klicken.',
         });
       }

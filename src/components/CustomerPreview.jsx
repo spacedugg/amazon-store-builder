@@ -757,6 +757,7 @@ export default function CustomerPreview() {
         return;
       }
       setStore(result.data);
+      if (result.data.customerPreviewMobile === false) setViewMode('desktop');
       if (!silent) {
         var firstPage = result.data.pages && result.data.pages[0];
         setActivePageId(firstPage ? firstPage.id : '');
@@ -820,7 +821,8 @@ export default function CustomerPreview() {
   }
   if (!store) return null;
 
-  var isMobile = viewMode === 'mobile';
+  var mobileEnabled = store.customerPreviewMobile !== false;
+  var isMobile = mobileEnabled && viewMode === 'mobile';
   var pages = store.pages || [];
   var topPages = pages.filter(function(p) { return !p.parentId; });
   var childrenMap = {};
@@ -891,17 +893,16 @@ export default function CustomerPreview() {
           onClose={function() { setFeedbackDialog(null); }}
           onSubmit={function(extra) { return submitFeedback(feedbackDialog, extra); }} />
       )}
-      {/* ─── DEVICE TOGGLE (subtil, oben rechts, schliesst sich beim Klick auf den Store) ─── */}
-      <div style={{ position: 'fixed', top: 10, right: 10, zIndex: 100, display: 'flex', gap: 4, background: 'rgba(15,23,42,.85)', padding: 4, borderRadius: 6, boxShadow: '0 2px 8px rgba(0,0,0,.18)' }}>
-        <button onClick={function() { setViewMode('desktop'); }}
+      {mobileEnabled && <div style={{ position: 'fixed', top: 10, right: 10, zIndex: 100, display: 'flex', gap: 4, background: 'rgba(15,23,42,.85)', padding: 4, borderRadius: 6, boxShadow: '0 2px 8px rgba(0,0,0,.18)' }}>
+        <button type="button" aria-pressed={viewMode === 'desktop'} onClick={function() { setViewMode('desktop'); }}
           style={{ background: viewMode === 'desktop' ? '#3b82f6' : 'transparent', color: '#fff', border: 'none', borderRadius: 4, padding: '4px 10px', fontSize: 10, cursor: 'pointer', fontWeight: 600 }}>
           Desktop
         </button>
-        <button onClick={function() { setViewMode('mobile'); }}
+        <button type="button" aria-pressed={viewMode === 'mobile'} onClick={function() { setViewMode('mobile'); }}
           style={{ background: viewMode === 'mobile' ? '#3b82f6' : 'transparent', color: '#fff', border: 'none', borderRadius: 4, padding: '4px 10px', fontSize: 10, cursor: 'pointer', fontWeight: 600 }}>
           Mobile
         </button>
-      </div>
+      </div>}
 
       <div style={{ width: '100%', display: 'flex', justifyContent: 'center', background: '#fff' }}>
         <div style={{ width: storeWidth, maxWidth: '100%', background: '#fff' }}>
