@@ -1,3 +1,5 @@
+import { staffFetch } from './storeAccess';
+
 // Kunden Feedback: Aufrufe an /api/feedback und kleine Helfer.
 // Server siehe api/feedback.js.
 
@@ -6,7 +8,7 @@ export var STATUS_LABEL_TEAM = { neu: 'Neu', offen: 'In Arbeit', erledigt: 'Erle
 
 // Anzahl neuer Eintraege je Store-Id, damit die Store Liste ohne Oeffnen einen Zaehler zeigen kann.
 export async function loadFeedbackCounts() {
-  var resp = await fetch('/api/feedback?counts=1');
+  var resp = await staffFetch('/api/feedback?counts=1');
   var json = await readJson(resp);
   return (json && json.counts) || {};
 }
@@ -27,9 +29,10 @@ async function readJson(resp) {
   return json;
 }
 
-// ref: { slug } fuer den Kunden oder { shareToken } fuers Team / den Designer.
+// Der Kundenlink und der Designer-Link verwenden getrennte Freigaben.
 export async function loadFeedback(ref, opts) {
-  var resp = await fetch('/api/feedback?' + qs(Object.assign({}, ref, opts || {})));
+  var send = ref.customerToken || opts?.forwarded ? fetch : staffFetch;
+  var resp = await send('/api/feedback?' + qs(Object.assign({}, ref, opts || {})));
   return readJson(resp);
 }
 
@@ -43,7 +46,8 @@ export async function sendFeedback(ref, payload) {
 }
 
 export async function updateFeedback(shareToken, id, patch) {
-  var resp = await fetch('/api/feedback', {
+  var send = /^\/share\//.test(window.location.pathname) ? fetch : staffFetch;
+  var resp = await send('/api/feedback', {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(Object.assign({ shareToken: shareToken, id: id }, patch)),
@@ -52,7 +56,7 @@ export async function updateFeedback(shareToken, id, patch) {
 }
 
 export async function removeFeedback(shareToken, id) {
-  var resp = await fetch('/api/feedback', {
+  var resp = await staffFetch('/api/feedback', {
     method: 'DELETE',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ shareToken: shareToken, id: id }),

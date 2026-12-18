@@ -32,19 +32,19 @@ async function migrateIfNeeded() {
   var status = await db.execute(`
     SELECT
       (SELECT COUNT(*) FROM pragma_table_info('stores') WHERE name IN
-        ('timer_seconds','timer_running','timer_started_at','checks_json','generation_state','generation_step')) AS store_cols,
+        ('timer_seconds','timer_running','timer_started_at','checks_json','generation_state','generation_step','customer_token','drive_identity')) AS store_cols,
       (SELECT COUNT(*) FROM pragma_table_info('feedback') WHERE name IN
         ('team_text','designer_done')) AS feedback_cols,
       (SELECT COUNT(*) FROM pragma_table_info('store_images') WHERE name = 'blob_url') AS image_cols,
       (SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN
         ('stores','feedback','reference_stores','store_images','translations')) AS tables_count,
       (SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name IN
-        ('idx_stores_share_token','idx_feedback_store','idx_ref_stores_category')) AS indexes_count
+        ('idx_stores_share_token','idx_feedback_store','idx_ref_stores_category','idx_stores_customer_token')) AS indexes_count
   `);
   var row = status.rows[0];
-  if (Number(row.store_cols) === 6 && Number(row.feedback_cols) === 2 &&
+  if (Number(row.store_cols) === 8 && Number(row.feedback_cols) === 2 &&
       Number(row.image_cols) === 1 && Number(row.tables_count) === 5 &&
-      Number(row.indexes_count) === 3) return;
+      Number(row.indexes_count) === 4) return;
   return runMigrations();
 }
 
@@ -58,6 +58,8 @@ async function runMigrations() {
         marketplace TEXT NOT NULL DEFAULT 'de',
         data TEXT NOT NULL,
         share_token TEXT UNIQUE,
+        customer_token TEXT,
+        drive_identity TEXT,
         page_count INTEGER DEFAULT 0,
         product_count INTEGER DEFAULT 0,
         timer_seconds INTEGER DEFAULT 0,
@@ -119,6 +121,19 @@ async function runMigrations() {
       sql: `CREATE INDEX IF NOT EXISTS idx_ref_stores_category ON reference_stores(category)`,
     },
   ]);
+
+  try {
+    await db.execute('ALTER TABLE stores ADD COLUMN customer_token TEXT');
+  } catch (error) {
+    if (!/duplicate column name/i.test(error.message)) throw error;
+  }
+  await db.execute('CREATE UNIQUE INDEX IF NOT EXISTS idx_stores_customer_token ON stores(customer_token)');
+  try {
+    await db.execute('ALTER TABLE stores ADD COLUMN drive_identity TEXT');
+  } catch (error) {
+    if (!/duplicate column name/i.test(error.message)) throw error;
+  }
+
 
   // Add timer columns if they don't exist (for existing databases)
   try {

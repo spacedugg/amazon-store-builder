@@ -1,20 +1,6 @@
 var { getClient, migrate } = require('./_db');
 
-// Kunden Feedback zur Customer Preview.
-//
-// Zugriff:
-//  - Kunde (Link /<brand-slug>): darf Feedback lesen und abschicken, bekommt
-//    aber KEINE ids und kann nichts aendern.
-//  - Team / Designer (shareToken, derselbe Token wie beim Designer Link):
-//    sieht alles, kann Status setzen, an den Designer weiterleiten, loeschen.
-//
-// GET    /api/feedback?slug=xxx                  Liste fuer den Kunden (ohne ids)
-// GET    /api/feedback?shareToken=xxx            Liste fuers Team (mit ids)
-//        optional &summary=1 (nur Zaehler) oder &forwarded=1 (nur Weitergeleitete)
-// POST   /api/feedback  { slug|shareToken, ... } neues Feedback
-// GET    /api/feedback?counts=1                  Zaehler neuer Eintraege je Store (fuer die Store Liste)
-// PATCH  /api/feedback  { shareToken, id, status?, forwarded?, teamText?, designerDone? }
-// DELETE /api/feedback  { shareToken, id }
+var { verifyEditor, storeForToken, isDesignerToken, isCustomerToken } = require('./_lib/store-access.cjs');
 
 var STATUS = ['neu', 'offen', 'erledigt'];
 var SCOPES = ['tile', 'page', 'store'];
@@ -25,34 +11,16 @@ function generateId() {
   return 'fb' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 }
 
-// Muss mit api/stores.js und src/storage.js#brandToSlug uebereinstimmen.
-function brandToSlug(name) {
-  if (!name) return '';
-  var s = String(name).toLowerCase();
-  s = s.replace(/ä/g, 'ae').replace(/ö/g, 'oe').replace(/ü/g, 'ue').replace(/ß/g, 'ss');
-  s = s.normalize ? s.normalize('NFKD').replace(/[̀-ͯ]/g, '') : s;
-  s = s.replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
-  return s;
-}
-
 function str(v, max) {
   return String(v == null ? '' : v).slice(0, max);
 }
 
-async function resolveStore(db, ref) {
-  if (ref.shareToken) {
-    var r = await db.execute({ sql: 'SELECT id, share_token, brand_name FROM stores WHERE share_token = ?', args: [String(ref.shareToken)] });
-    return r.rows[0] || null;
-  }
-  if (ref.slug) {
-    var slug = String(ref.slug).trim().toLowerCase();
-    if (!slug) return null;
-    var list = await db.execute('SELECT id, share_token, brand_name FROM stores ORDER BY updated_at DESC');
-    for (var i = 0; i < list.rows.length; i++) {
-      if (brandToSlug(list.rows[i].brand_name) === slug) return list.rows[i];
-    }
-  }
-  return null;
+async function resolveStore(db, ref, staff) {
+  if (ref.customerToken) return storeForToken(db, ref.customerToken, 'customer');
+  if (!staff) return storeForToken(db, ref.shareToken, 'designer');
+  if (typeof ref.shareToken !== 'string' || !ref.shareToken) return null;
+  const result = await db.execute({sql: 'SELECT id FROM stores WHERE share_token = ?', args: [ref.shareToken]});
+  return result.rows[0] || null;
 }
 
 function publicItem(row) {
@@ -79,10 +47,17 @@ function teamItem(row) {
 module.exports = async function handler(req, res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PATCH,DELETE,OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
   res.setHeader('Cache-Control', 'no-store, must-revalidate');
   if (req.method === 'OPTIONS') return res.status(200).end();
 
+  const staff = verifyEditor(req);
+  const query = req.query || {};
+  const body = req.body || {};
+  const ref = req.method === 'GET' ? query : body;
+  if (!staff && (query.counts || (!isCustomerToken(ref.customerToken) && !isDesignerToken(ref.shareToken)))) {
+    return res.status(401).json({ error: 'Kein Zugriff.' });
+  }
   var db = getClient();
   try {
     await migrate();
@@ -91,8 +66,6 @@ module.exports = async function handler(req, res) {
   }
 
   try {
-    var query = req.query || {};
-    var body = req.body || {};
 
     // ─── Liste ───
     if (req.method === 'GET') {
@@ -102,25 +75,26 @@ module.exports = async function handler(req, res) {
         cr.rows.forEach(function(r) { counts[r.store_id] = Number(r.n); });
         return res.status(200).json({ counts: counts });
       }
-      var store = await resolveStore(db, { shareToken: query.shareToken, slug: query.slug });
+      var store = await resolveStore(db, query, staff);
       if (!store) return res.status(404).json({ error: 'Store nicht gefunden.' });
-      var isTeam = !!query.shareToken;
+      var isTeam = !query.customerToken && !!query.shareToken;
       var rows = (await db.execute({
         sql: 'SELECT * FROM feedback WHERE store_id = ? ORDER BY created_at ASC, rowid ASC',
         args: [store.id],
       })).rows;
-      if (isTeam && query.summary) {
+      if (isTeam && staff && query.summary) {
         var c = { neu: 0, offen: 0, erledigt: 0, total: rows.length };
         rows.forEach(function(r) { if (c[r.status] != null) c[r.status] += 1; });
         return res.status(200).json(c);
       }
-      if (isTeam && query.forwarded) rows = rows.filter(function(r) { return r.forwarded; });
+      if (isTeam && (!staff || query.forwarded)) rows = rows.filter(function(r) { return r.forwarded; });
       return res.status(200).json({ items: rows.map(isTeam ? teamItem : publicItem) });
     }
 
     // ─── Neues Feedback ───
     if (req.method === 'POST') {
-      var st = await resolveStore(db, { shareToken: body.shareToken, slug: body.slug });
+      if (!staff && !body.customerToken) return res.status(403).json({ error: 'Kein Zugriff.' });
+      var st = await resolveStore(db, body, staff);
       if (!st) return res.status(404).json({ error: 'Store nicht gefunden.' });
       var text = String(body.text == null ? '' : body.text).trim();
       if (!text) return res.status(400).json({ error: 'Bitte einen Text eingeben.' });
@@ -148,9 +122,13 @@ module.exports = async function handler(req, res) {
     // ─── Aendern / Loeschen (nur Team mit shareToken) ───
     if (req.method === 'PATCH' || req.method === 'DELETE') {
       if (!body.shareToken || !body.id) return res.status(400).json({ error: 'shareToken und id fehlen.' });
-      var ts = await resolveStore(db, { shareToken: body.shareToken });
+      var ts = await resolveStore(db, { shareToken: body.shareToken }, staff);
       if (!ts) return res.status(403).json({ error: 'Kein Zugriff.' });
-      var own = await db.execute({ sql: 'SELECT id FROM feedback WHERE id = ? AND store_id = ?', args: [String(body.id), ts.id] });
+      var own = await db.execute({ sql: 'SELECT id, forwarded FROM feedback WHERE id = ? AND store_id = ?', args: [String(body.id), ts.id] });
+      if (!staff && (req.method !== 'PATCH' || typeof body.designerDone !== 'boolean' ||
+          body.status != null || body.forwarded != null || body.teamText != null || !own.rows[0]?.forwarded)) {
+        return res.status(403).json({ error: 'Kein Zugriff.' });
+      }
       if (!own.rows.length) return res.status(404).json({ error: 'Feedback nicht gefunden.' });
       if (req.method === 'DELETE') {
         await db.execute({ sql: 'DELETE FROM feedback WHERE id = ?', args: [String(body.id)] });

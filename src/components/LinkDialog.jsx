@@ -117,6 +117,7 @@ export default function LinkDialog({ dialog, onClose }) {
           )}
         </div>
         <div className="modal-footer" style={{flexShrink:0,padding:'12px 20px',margin:0}}>
+          {dialog.onRevoke && <button className="btn" onClick={dialog.onRevoke}>Link widerrufen</button>}
           <button ref={cancelRef} className="btn" onClick={onClose}>{isConfirm || isLoading || isCustomerOptions ? 'Abbrechen' : 'Schließen'}</button>
           {isCustomerOptions && <button type="button" className="btn btn-primary" onClick={function() { dialog.onShare(mobileEnabled); }}>
             {publishNeeded ? 'Speichern & Link anzeigen' : 'Link anzeigen'}
@@ -127,5 +128,3 @@ export default function LinkDialog({ dialog, onClose }) {
     </div>
   );
 }
-
-

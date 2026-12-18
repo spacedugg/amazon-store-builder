@@ -1,9 +1,11 @@
+const { verifyEditor } = require('./_lib/store-access.cjs');
 const { getClient } = require('./_db');
 const { ensureJobs, findStore, startJob, jobStatus, cancelJob } = require('./_lib/product-jobs.cjs');
 
 module.exports = async function handler(req, res) {
   res.setHeader('Cache-Control','no-store');
   if (req.method !== 'POST') return res.status(405).json({ error: 'Methode nicht erlaubt.' });
+  if (!verifyEditor(req)) return res.status(401).json({ error: 'Headquarter-Anmeldung erforderlich.' });
   const { storeId, token, action, cursor = 0 } = req.body || {};
   if (!['start','status','cancel'].includes(action) || typeof storeId !== 'string' || !storeId || storeId.length>160
     || typeof token !== 'string' || token.length<10 || token.length>160

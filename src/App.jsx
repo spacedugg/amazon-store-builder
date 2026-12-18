@@ -1,9 +1,10 @@
+import { staffFetch } from './storeAccess';
 import DesignDirectionDialog from './components/DesignDirection';
 import { normaliseDesignReferences } from './designDirection.mjs';
 import { appendReferenceChoices } from './storeReferences.mjs';
 import { useState, useCallback, useEffect, useRef } from 'react';
 import { uid, emptyTile, emptyTileForLayout, LANGS, DOMAINS, validateStore, findLayout, LAYOUT_TILE_DIMS } from './constants';
-import { saveStore, loadSavedStores, loadStore, deleteSavedStore, autoSave, loadAutoSave, importStoreByShareLink, setSessionStore, getSessionStore, brandToSlug, shareBaseUrl } from './storage';
+import { saveStore, loadSavedStores, loadStore, deleteSavedStore, autoSave, loadAutoSave, importStoreByShareLink, setSessionStore, getSessionStore, issueCustomerLink, revokeCustomerLink, shareBaseUrl } from './storage';
 import { checkStoreReplacement } from './importGuard';
 import { uploadFileToBlob } from './imageStorage';
 import { importBriefingToStore } from './briefingImport';
@@ -194,36 +195,33 @@ function refreshImageRefs(store) {
   return changed ? Object.assign({}, store, { pages: newPages }) : store;
 }
 
+function EditorAccess({children}) {
+  const [state, setState] = useState(window.parent === window ? 'denied' : 'loading');
+  useEffect(() => {
+    if (window.parent === window) return;
+    let active = true;
+    staffFetch('/api/stores?access=1')
+      .then(response => { if (active) setState(response.ok ? 'allowed' : 'denied'); })
+      .catch(() => { if (active) setState('denied'); });
+    return () => { active = false; };
+  }, []);
+  if (state === 'allowed') return children;
+  if (state === 'loading') return <main>Headquarter-Anmeldung wird geprüft …</main>;
+  return <main><p>Dieser Bereich ist intern.</p><a href="https://intern.temoa.de/embed/store-builder" target="_top">Im Headquarter öffnen</a></main>;
+}
+
 export default function App() {
-  var pathname = window.location.pathname;
+  const pathname = window.location.pathname;
+  if (/^\/share\/d_[A-Za-z0-9_-]{43}\/?$/.test(pathname)) return <BriefingView />;
+  if (/^\/customer\/c_[A-Za-z0-9_-]{43}\/?$/.test(pathname)) return <CustomerPreview />;
+  if (/^\/capture\/[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\/?$/.test(pathname)) return <CustomerPreview capture />;
+  if (pathname === '/') return <EditorAccess><StoreBuilder /></EditorAccess>;
+  if (pathname === '/admin/analyze') return <EditorAccess><AdminAnalyze /></EditorAccess>;
+  if (pathname === '/admin/scraping-test') return <EditorAccess><AdminScrapingTest /></EditorAccess>;
+  return <main>Dieser Freigabelink ist ungültig oder wurde ersetzt.</main>;
+}
 
-  // Check if this is a share link — render full BriefingView
-  if (pathname.indexOf('/share/') === 0) {
-    return <BriefingView />;
-  }
-
-  // Customer Preview link — premium Amazon style preview ohne Designer Tools.
-  // Legacy Route /customer/<token> bleibt für bestehende Links erhalten.
-  if (pathname.indexOf('/customer/') === 0) {
-    return <CustomerPreview />;
-  }
-
-  // Admin pages
-  if (pathname.indexOf('/admin/analyze') === 0) {
-    return <AdminAnalyze />;
-  }
-  if (pathname.indexOf('/admin/scraping-test') === 0) {
-    return <AdminScrapingTest />;
-  }
-
-  // Neue Customer Preview Route /<brand-slug>: einzelnes Segment, kein
-  // reservierter Prefix. Slug muss zu einem aktiven Brand Namen aufgelöst
-  // werden, sonst landet der Benutzer im Editor.
-  var slugMatch = pathname.match(/^\/([a-z0-9][a-z0-9-]*)\/?$/);
-  if (slugMatch) {
-    return <CustomerPreview />;
-  }
-
+function StoreBuilder() {
   var uiLang = 'en';
   var [store, setStore] = useState(EMPTY_STORE);
   var currentStoreRef = useRef(store);
@@ -253,7 +251,7 @@ export default function App() {
     return new Promise(function(resolve) {
       setLinkDialog({
         kind: 'confirm', title: 'Bestehenden Store ersetzen?',
-        message: 'Ein Store mit dem Namen „' + existing.brandName + '“ existiert bereits. Möchtest du den bestehenden Store wirklich durch die neuen JSON-Inhalte ersetzen?\n\nBisherige Bilder, Texte und Seiten werden dabei überschrieben. Bereits verschickte Preview-Links zeigen anschließend den neuen Stand.',
+        message: 'Ein Store mit dem Namen „' + existing.brandName + '“ existiert bereits. Möchtest du den bestehenden Store wirklich durch die neuen JSON-Inhalte ersetzen?\n\nBisherige Bilder, Texte und Seiten werden dabei überschrieben. Bereits verschickte Kunden- und Designer-Links werden widerrufen.',
         onConfirm: function() { setLinkDialog(null); resolve(true); },
         onCancel: function() { setLinkDialog(null); resolve(false); },
       });
@@ -1785,13 +1783,29 @@ export default function App() {
     if (!productJob.running) productJob.start();
   };
 
-  var showCustomerLink = function(token, notes) {
-    var slug = brandToSlug(savedCustomerRef.current.brandName);
-    var url = shareBaseUrl() + (slug ? '/' + slug : '/customer/' + token);
+  var [customerLink, setCustomerLink] = useState(null);
+  var showCustomerLink = function(token, notes, id) {
+    var url = shareBaseUrl() + '/customer/' + token;
+    setCustomerLink({ id: id, url: url });
     // Der Dialog erscheint sofort. Clipboard-Zugriff kann im iframe blockiert
     // oder verzögert sein und darf die Anzeige nicht aufhalten.
     var previewModeNote = savedCustomerRef.current.mobileEnabled ? 'Freigegeben: Desktop und Mobil.' : 'Freigegeben: nur Desktop.';
-    setLinkDialog({ kind: 'ok', title: 'Kundenlink', url: url, notes: [previewModeNote].concat(notes || []), copied: false });
+    setLinkDialog({ kind: 'ok', title: 'Kundenlink', url: url, notes: [previewModeNote].concat(notes || []), copied: false,
+      onRevoke: function() {
+        setLinkDialog({ kind: 'confirm', title: 'Kundenlink widerrufen?', message: 'Der bisherige Kundenlink wird ungültig.',
+          onCancel: function() { setLinkDialog(null); },
+          onConfirm: async function() {
+            try {
+              await revokeCustomerLink(id);
+              setCustomerLink(null);
+              setLinkDialog({ kind: 'info', title: 'Kundenlink', message: 'Der Link wurde widerrufen.' });
+            } catch (error) {
+              setLinkDialog({ kind: 'error', title: 'Kundenlink', message: error.message });
+            }
+          },
+        });
+      },
+    });
     try {
       Promise.resolve(navigator.clipboard.writeText(url)).then(function() {
         setLinkDialog(function(d) { return d && d.url === url ? Object.assign({}, d, { copied: true }) : d; });
@@ -1800,12 +1814,12 @@ export default function App() {
   };
 
   var handleCopyCustomerLink = function() {
-    var published = !!(shareTokenRef.current && storeIdRef.current);
+    var published = customerLink?.id === storeIdRef.current;
     setLinkDialog({
       kind: 'customer-options',
       title: 'Kundenlink',
       published: published,
-      mobileEnabled: published ? savedCustomerRef.current.mobileEnabled : store.customerPreviewMobile !== false,
+      mobileEnabled: storeIdRef.current ? savedCustomerRef.current.mobileEnabled : store.customerPreviewMobile !== false,
       onShare: publishCustomerLink,
     });
   };
@@ -1822,12 +1836,18 @@ export default function App() {
       setLinkDialog({ kind: 'error', title: dlgTitle, message: 'Bitte vor dem Erstellen des Kunden-Preview-Links beheben:\n\n' + problems.join('\n') });
       return;
     }
-    if (shareTokenRef.current && storeIdRef.current && mobileEnabled === savedCustomerRef.current.mobileEnabled) {
+    if (customerLink?.id === storeIdRef.current && mobileEnabled === savedCustomerRef.current.mobileEnabled) {
       var pendingProducts = missingUsedProductAsins(targetStore);
       var message = pendingProducts.length
         ? productDataWarning(targetStore) + ' Der Link zeigt den zuletzt gespeicherten Stand.'
         : 'Der Link zeigt den zuletzt gespeicherten Stand. Neue Änderungen mit „Speichern“ veröffentlichen.';
-      showCustomerLink(shareTokenRef.current, [message]);
+      var savedId = storeIdRef.current;
+      try {
+        var customerToken = await issueCustomerLink(savedId);
+        if (storeIdRef.current === savedId) showCustomerLink(customerToken, [message], savedId);
+      } catch (error) {
+        setLinkDialog({ kind: 'error', title: dlgTitle, message: error.message });
+      }
       return;
     }
     setLinkDialog(null);
@@ -1869,7 +1889,8 @@ export default function App() {
         warn += '\nSave erneut versuchen, dann landen die fehlenden Bilder auch im Customer Preview.';
         notes.push(warn);
       }
-      showCustomerLink(result.shareToken, notes);
+      var customerToken = await issueCustomerLink(result.id);
+      if (storeIdRef.current === result.id) showCustomerLink(customerToken, notes, result.id);
     } catch (e) {
       console.error('[Customer] Fehler beim Veröffentlichen des Kundenlinks', e);
       setLinkDialog({
@@ -1890,7 +1911,7 @@ export default function App() {
       return;
     }
     try {
-      var hadToken = !!shareToken;
+      var hadToken = /^d_[A-Za-z0-9_-]{43}$/.test(shareToken || '');
       // Save first (or re-save) to ensure we have a share token
       var result;
       try {
@@ -2154,7 +2175,7 @@ export default function App() {
 
       {showFeedback && (
         <FeedbackPanel store={store} shareToken={shareToken}
-          customerUrl={shareToken ? shareBaseUrl() + (brandToSlug(store.brandName) ? '/' + brandToSlug(store.brandName) : '/customer/' + shareToken) : ''}
+          customerUrl={customerLink?.id === storeId ? customerLink.url : ''}
           onClose={function() { setShowFeedback(false); }}
           onChanged={function(list) { setFeedbackNew((list || []).filter(function(it) { return it.status === 'neu'; }).length); }}
           onJump={function(item) { setCurPage(item.pageId); setSel({ sid: item.sectionId, ti: item.tileIndex }); setShowFeedback(false); }} />

@@ -1,4 +1,5 @@
 var { getClient, migrate } = require('./_db');
+const { verifyEditor, verifyService, storeForToken, storeForCapture, customerData } = require('./_lib/store-access.cjs');
 
 // Bild Speicher Endpoint, hash basiert. Bevorzugter Pfad fuer neue Bilder
 // ist der Vercel Blob Upload via /api/blob-upload (kein 4,5 MB Limit, kein
@@ -18,10 +19,21 @@ var { getClient, migrate } = require('./_db');
 //    DB, max 4 MB. Wird nur noch als Fallback genutzt, neue Bilder gehen
 //    immer ueber Blob.
 
+function validBlobUrl(value, hash) {
+  try {
+    const url = new URL(value);
+    const store = process.env.BLOB_READ_WRITE_TOKEN?.split('_')[3]?.toLowerCase();
+    return store && url.protocol === 'https:' && url.hostname === store + '.public.blob.vercel-storage.com' &&
+      url.pathname.startsWith('/store-images/' + hash) && new RegExp('^/store-images/' + hash + '(?:-[A-Za-z0-9]+)?\\.[A-Za-z0-9]+$').test(url.pathname);
+  } catch {
+    return false;
+  }
+}
+
 module.exports = async function handler(req, res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
   if (req.method === 'OPTIONS') return res.status(200).end();
 
   var db = getClient();
@@ -36,8 +48,23 @@ module.exports = async function handler(req, res) {
   // Legacy data vorhanden ist.
   if (req.method === 'GET') {
     var hash = (req.query && req.query.hash) || '';
-    if (!hash) return res.status(400).json({ error: 'Missing hash' });
+    res.setHeader('Cache-Control', 'no-store');
+    if (typeof hash !== 'string' || !/^[a-f0-9]{64}$/.test(hash)) {
+      return res.status(400).json({ error: 'Ungültiger Bildschlüssel.' });
+    }
     try {
+      if (!verifyEditor(req) && !verifyService(req)) {
+        const query = req.query || {};
+        const customer = !!(query.customerToken || query.captureToken);
+        const row = query.captureToken ? await storeForCapture(db, query.captureToken)
+          : await storeForToken(db, customer ? query.customerToken : query.shareToken, customer ? 'customer' : 'designer');
+        if (!row) return res.status(401).json({ error: 'Kein Zugriff.' });
+        const store = JSON.parse(row.data);
+        const visible = customer ? customerData(store) : store;
+        if (!JSON.stringify(visible).includes('"#imgref:sha256:' + hash + '"')) {
+          return res.status(404).json({ error: 'Bild nicht gefunden.' });
+        }
+      }
       var result = await db.execute({ sql: 'SELECT data, blob_url FROM store_images WHERE hash = ?', args: [hash] });
       if (result.rows.length === 0) return res.status(404).json({ error: 'Image not found' });
       var row = result.rows[0];
@@ -91,10 +118,12 @@ module.exports = async function handler(req, res) {
       var blobUrl = String(body.blob_url || '').trim();
       var byteSize = Number(body.byte_size || 0);
       if (!hash) return res.status(400).json({ error: 'Missing hash' });
-      if (!blobUrl) return res.status(400).json({ error: 'Missing blob_url' });
+      if (!/^[a-f0-9]{64}$/.test(hash) || !validBlobUrl(blobUrl, hash)) {
+        return res.status(400).json({ error: 'Ungültige Bildregistrierung.' });
+      }
       await db.execute({
         sql: 'INSERT INTO store_images (hash, data, blob_url, byte_size) VALUES (?, ?, ?, ?) ' +
-             'ON CONFLICT(hash) DO UPDATE SET blob_url = excluded.blob_url, byte_size = excluded.byte_size',
+             'ON CONFLICT(hash) DO UPDATE SET blob_url = excluded.blob_url, byte_size = excluded.byte_size WHERE store_images.blob_url IS NULL',
         args: [hash, '', blobUrl, byteSize],
       });
       return res.status(200).json({ hash: hash, registered: true });

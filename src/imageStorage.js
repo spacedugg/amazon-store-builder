@@ -1,3 +1,4 @@
+import { staffFetch } from './storeAccess';
 import { upload } from '@vercel/blob/client';
 
 // Image Auslagerung: Data URLs werden vor dem Save aus dem Store extrahiert,
@@ -172,7 +173,7 @@ async function sweepRemainingDataUrls(node, images) {
 
 // Walks the store, finds every sentinel, fetches the matching data URL
 // from /api/store-images and inflates it back. Mutates a deep clone.
-export async function inflateImagesIntoStore(store) {
+export async function inflateImagesIntoStore(store, access = {}) {
   if (!store || typeof store !== 'object') return store;
 
   // Erst alle benötigten Hashes sammeln, dann parallel fetchen, dann
@@ -218,6 +219,10 @@ export async function inflateImagesIntoStore(store) {
 
   // Parallel fetchen mit kleinem Concurrency Limit, damit der Browser
   // nicht 200 Requests gleichzeitig öffnet.
+  var scope = access.customerToken ? '&customerToken=' + encodeURIComponent(access.customerToken)
+    : access.captureToken ? '&captureToken=' + encodeURIComponent(access.captureToken)
+      : access.shareToken ? '&shareToken=' + encodeURIComponent(access.shareToken) : '';
+  var imageFetch = scope ? fetch : staffFetch;
   var hashList = Array.from(neededHashes);
   var resolved = new Map();
   var concurrency = 6;
@@ -228,7 +233,7 @@ export async function inflateImagesIntoStore(store) {
       var myIdx = idx++;
       var h = hashList[myIdx];
       try {
-        var resp = await fetch('/api/store-images?hash=' + encodeURIComponent(h));
+        var resp = await imageFetch('/api/store-images?hash=' + encodeURIComponent(h) + scope);
         if (resp.ok) {
           var json = await resp.json();
           // Neuer Pfad: Blob URL direkt verwenden. Legacy Pfad: Base64
@@ -406,7 +411,7 @@ export async function uploadFileToBlob(file) {
   var existing = await fetchExistingHashes([hash]);
   if (existing[hash]) {
     try {
-      var resp = await fetch('/api/store-images?hash=' + encodeURIComponent(hash));
+      var resp = await staffFetch('/api/store-images?hash=' + encodeURIComponent(hash));
       if (resp.ok) {
         var json = await resp.json();
         if (json && (json.url || json.data)) {
