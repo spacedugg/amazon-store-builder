@@ -1,3 +1,4 @@
+import { staffFetch } from './storeAccess';
 import { extractImagesFromStore, inflateImagesIntoStore, uploadImages } from './imageStorage';
 
 var AUTOSAVE_KEY = 'amazon-store-builder-autosave';
@@ -37,7 +38,7 @@ export function shareBaseUrl() {
 
 export async function loadSavedStores() {
   try {
-    var resp = await fetch('/api/stores');
+    var resp = await staffFetch('/api/stores');
     if (!resp.ok) throw new Error('API error');
     var json = await resp.json();
     return (json.stores || []).map(function(s) {
@@ -120,7 +121,8 @@ export async function saveStore(store, existingId, existingShareToken, onProgres
     // Benutzer eine klare Fehlermeldung sehen, statt unsichtbar zu warten.
     var controller = new AbortController();
     var timeoutId = setTimeout(function() { controller.abort(); }, 60000);
-    resp = await fetch('/api/stores', {
+    var send = /^\/share\/d_[A-Za-z0-9_-]{43}\/?$/.test(window.location.pathname) ? fetch : staffFetch;
+    resp = await send('/api/stores', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: serialized,
@@ -213,7 +215,7 @@ function saveToLocalStorage(store, existingId) {
 
 export async function loadStore(id) {
   try {
-    var resp = await fetch('/api/stores?id=' + encodeURIComponent(id));
+    var resp = await staffFetch('/api/stores?id=' + encodeURIComponent(id));
     if (!resp.ok) throw new Error('API error');
     var json = await resp.json();
     var data = json.data || null;
@@ -235,7 +237,7 @@ export async function deleteSavedStore(id) {
   if (!id || typeof id !== 'string') throw new Error('Ungültiger Store.');
   let response;
   try {
-    response = await fetch('/api/stores?id=' + encodeURIComponent(id), { method: 'DELETE' });
+    response = await staffFetch('/api/stores?id=' + encodeURIComponent(id), { method: 'DELETE' });
   } catch (error) {
     throw new Error('Netzwerkfehler beim Löschen. Der Store wurde nicht aus der Übersicht entfernt.');
   }
@@ -256,40 +258,32 @@ export async function deleteSavedStore(id) {
   return true;
 }
 
-export async function loadStoreBySlug(slug) {
-  var resp;
-  try {
-    resp = await fetch('/api/stores?slug=' + encodeURIComponent(slug));
-  } catch (networkErr) {
-    throw new Error('Netzwerkfehler: API nicht erreichbar.');
-  }
-  if (!resp.ok) {
-    var serverMsg = '';
-    var available = [];
-    try {
-      var errJson = await resp.json();
-      serverMsg = errJson.error || '';
-    if (resp.status === 409 && errJson.code === 'STORE_EXISTS') {
-      var conflict = new Error(serverMsg);
-      conflict.code = 'STORE_EXISTS';
-      conflict.existingStore = errJson.existingStore;
-      throw conflict;
-    }
-      available = errJson.availableSlugs || [];
-    } catch (e) { /* ignore */ }
-    if (resp.status === 404) {
-      var hint = available.length > 0
-        ? '\n\nVerfügbare Stores: ' + available.map(function(s) { return s.slug; }).join(', ')
-        : '';
-      throw new Error('Store nicht gefunden für Slug ' + slug + '.' + hint);
-    }
-    throw new Error('HTTP ' + resp.status + (serverMsg ? ': ' + serverMsg : ''));
-  }
-  var json = await resp.json();
-  if (json && json.data) {
-    json.data = await inflateImagesIntoStore(json.data);
-  }
-  return json;
+export async function loadCustomerStore(token, capture = false) {
+  const key = capture ? 'captureToken' : 'customerToken';
+  const response = await fetch('/api/stores?' + key + '=' + encodeURIComponent(token));
+  if (response.status === 404) return null;
+  if (!response.ok) throw new Error('Die Vorschau konnte nicht geladen werden.');
+  const result = await response.json();
+  result.data = await inflateImagesIntoStore(result.data, { [key]: token });
+  return result;
+}
+
+async function updateCustomerLink(id, customerLink) {
+  const response = await staffFetch('/api/stores', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id, customerLink }),
+  });
+  if (!response.ok) throw new Error('Die Vorschaufreigabe konnte nicht geändert werden.');
+  return response.json();
+}
+
+export async function issueCustomerLink(id) {
+  return (await updateCustomerLink(id, 'issue')).token;
+}
+
+export function revokeCustomerLink(id) {
+  return updateCustomerLink(id, 'revoke');
 }
 
 export async function loadStoreByShareToken(shareToken) {
@@ -330,7 +324,7 @@ export async function loadStoreByShareToken(shareToken) {
   }
   var json = await resp.json();
   if (json && json.data) {
-    json.data = await inflateImagesIntoStore(json.data);
+    json.data = await inflateImagesIntoStore(json.data, { shareToken });
   }
   return json;
 }
@@ -340,7 +334,7 @@ export async function loadStoreByShareToken(shareToken) {
 export async function importStoreByShareLink(input) {
   // Extract share token from URL or use raw token
   var token = input.trim();
-  var match = token.match(/\/share\/([a-z0-9]+)/i);
+  var match = token.match(/\/share\/(d_[A-Za-z0-9_-]{43})(?:[/?#]|$)/);
   if (match) token = match[1];
   if (!token) return { error: 'Invalid link' };
 
@@ -358,7 +352,7 @@ export async function importStoreByShareLink(input) {
 export async function fetchDesignerTimer(shareToken) {
   if (!shareToken) return { seconds: 0, running: false };
   try {
-    var resp = await fetch('/api/timer?shareToken=' + encodeURIComponent(shareToken));
+    var resp = await staffFetch('/api/timer?shareToken=' + encodeURIComponent(shareToken));
     if (!resp.ok) return { seconds: 0, running: false };
     return resp.json();
   } catch (e) { return { seconds: 0, running: false }; }

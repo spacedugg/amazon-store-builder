@@ -1,9 +1,10 @@
+const { isDesignerToken, verifyEditor } = require('./_lib/store-access.cjs');
 var { getClient, migrate } = require('./_db');
 
 module.exports = async function handler(req, res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
   if (req.method === 'OPTIONS') return res.status(200).end();
 
   var db = getClient();
@@ -14,6 +15,7 @@ module.exports = async function handler(req, res) {
   // GET /api/timer?shareToken=xxx — get timer state for a store
   if (req.method === 'GET') {
     var shareToken = req.query.shareToken;
+    if (!verifyEditor(req) && !isDesignerToken(shareToken)) return res.status(401).json({ error: 'Kein Zugriff.' });
     if (!shareToken) return res.status(400).json({ error: 'Missing shareToken' });
 
     try {
@@ -43,6 +45,7 @@ module.exports = async function handler(req, res) {
   if (req.method === 'POST') {
     var body = req.body || {};
     var shareToken = body.shareToken;
+    if (!isDesignerToken(shareToken)) return res.status(401).json({ error: 'Kein Zugriff.' });
     var action = body.action; // 'start' or 'stop'
 
     if (!shareToken || !action) return res.status(400).json({ error: 'Missing shareToken or action' });

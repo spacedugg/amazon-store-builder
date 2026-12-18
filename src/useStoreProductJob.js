@@ -1,3 +1,4 @@
+import { staffFetch } from './storeAccess';
 import { useEffect, useRef, useState } from 'react';
 
 const initial = { job: null, error: '', busy: false };
@@ -11,7 +12,7 @@ export default function useStoreProductJob(storeId, token, visible, applyProduct
 
   async function call(active, action) {
     const sequence = ++active.sequence;
-    const response = await fetch('/api/product-load', {
+    const response = await staffFetch('/api/product-load', {
       method:'POST', headers:{'Content-Type':'application/json'},
       body:JSON.stringify({ storeId:active.storeId, token:active.token, action, cursor:active.cursor }),
       signal:active.controller.signal,

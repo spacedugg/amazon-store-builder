@@ -39,6 +39,10 @@ module.exports = async function handler(req, res) {
         // clientPayload enthaelt JSON.stringify({ hash, contentType })
         var payload = {};
         try { payload = clientPayload ? JSON.parse(clientPayload) : {}; } catch (e) { /* ignore */ }
+        if (payload.hash && (!/^[a-f0-9]{64}$/.test(payload.hash) ||
+            !pathname.startsWith('store-images/' + payload.hash + '.'))) {
+          throw new Error('Ungültiger Bildschlüssel.');
+        }
         return {
           allowedContentTypes: [
             'image/jpeg', 'image/jpg', 'image/png', 'image/webp',
@@ -66,7 +70,7 @@ module.exports = async function handler(req, res) {
           // UPSERT: wenn Hash bereits existiert, blob_url updaten
           await db.execute({
             sql: 'INSERT INTO store_images (hash, data, blob_url, byte_size) VALUES (?, ?, ?, ?) ' +
-                 'ON CONFLICT(hash) DO UPDATE SET blob_url = excluded.blob_url, byte_size = excluded.byte_size',
+                 'ON CONFLICT(hash) DO UPDATE SET blob_url = excluded.blob_url, byte_size = excluded.byte_size WHERE store_images.blob_url IS NULL',
             args: [payload.hash, '', blob.url, blob.size || 0],
           });
         } catch (err) {

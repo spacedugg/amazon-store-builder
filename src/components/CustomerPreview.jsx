@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { PRODUCT_TILE_TYPES, findLayout } from '../constants';
-import { loadStoreByShareToken, loadStoreBySlug } from '../storage';
+import { loadCustomerStore } from '../storage';
 import { getGridConfig } from './SectionView';
 import { tileImageForView } from '../tileSync';
 import { effectiveShoppableHotspots } from '../hotspots';
@@ -714,15 +714,8 @@ function CustomerSection({ section, products, marketplace, isMobile, pages, setA
   );
 }
 
-export default function CustomerPreview() {
-  // Zwei URL Formate werden unterstützt:
-  //   /customer/<shareToken>  Legacy Link mit kryptischem Token
-  //   /<brand-slug>           Neue, lesbare URL mit Markennamen
-  var pathname = window.location.pathname;
-  var legacyMatch = pathname.match(/^\/customer\/([^/?]+)/);
-  var slugMatch = pathname.match(/^\/([a-z0-9][a-z0-9-]*)\/?$/);
-  var mode = legacyMatch ? 'token' : (slugMatch ? 'slug' : null);
-  var identifier = legacyMatch ? legacyMatch[1] : (slugMatch ? slugMatch[1] : '');
+export default function CustomerPreview({ capture = false }) {
+  var identifier = window.location.pathname.split('/')[2];
 
   var [store, setStore] = useState(null);
   var [loading, setLoading] = useState(true);
@@ -746,14 +739,16 @@ export default function CustomerPreview() {
   // Damit muss der Operator nach einem Save im Editor nicht F5 druecken,
   // er kann einfach den Customer Tab anklicken und der neue Stand erscheint.
   function fetchStoreData(silent) {
-    if (!identifier || !mode) {
+    if (!identifier) {
       if (!silent) { setError('Kein Customer Identifier in der URL.'); setLoading(false); }
       return;
     }
-    var loader = mode === 'slug' ? loadStoreBySlug(identifier) : loadStoreByShareToken(identifier);
+    var loader = loadCustomerStore(identifier, capture);
     loader.then(function(result) {
       if (!result || !result.data) {
-        if (!silent) { setError('Store nicht gefunden oder Link abgelaufen.'); setLoading(false); }
+        setStore(null);
+        setError('Store nicht gefunden oder Link abgelaufen.');
+        setLoading(false);
         return;
       }
       setStore(result.data);
@@ -774,7 +769,7 @@ export default function CustomerPreview() {
     }
     document.addEventListener('visibilitychange', onVisible);
     return function() { document.removeEventListener('visibilitychange', onVisible); };
-  }, [identifier, mode]);
+  }, [identifier, capture]);
 
   useEffect(function() {
     if (!moreOpen) return;
@@ -788,14 +783,14 @@ export default function CustomerPreview() {
   // ─── KUNDEN FEEDBACK ───
   // Der Kunde klickt eine Kachel an und schreibt, was geaendert werden soll.
   // ?nofeedback=1 blendet alles aus (zum Beispiel fuer die interne Ansicht).
-  var feedbackEnabled = !/[?&]nofeedback=1(&|$)/.test(window.location.search);
-  var feedbackRef = mode === 'slug' ? { slug: identifier } : { shareToken: identifier };
+  var feedbackEnabled = !capture && !/[?&]nofeedback=1(&|$)/.test(window.location.search);
+  var feedbackRef = { customerToken: identifier };
   var [feedbackOn, setFeedbackOn] = useState(false); // erst auf Wunsch des Kunden, nie aufdraengen
   var [feedbackItems, setFeedbackItems] = useState([]);
   var [feedbackDialog, setFeedbackDialog] = useState(null);
 
   function refreshFeedback() {
-    if (!feedbackEnabled || !identifier || !mode) return;
+    if (!feedbackEnabled || !identifier) return;
     loadFeedback(feedbackRef).then(function(r) { setFeedbackItems((r && r.items) || []); }).catch(function() { /* stilles Nachladen */ });
   }
   useEffect(function() {
@@ -803,7 +798,7 @@ export default function CustomerPreview() {
     function onVisible() { if (document.visibilityState === 'visible') refreshFeedback(); }
     document.addEventListener('visibilitychange', onVisible);
     return function() { document.removeEventListener('visibilitychange', onVisible); };
-  }, [identifier, mode]);
+  }, [identifier]);
 
   if (loading) {
     return (

@@ -1,5 +1,6 @@
 var { getClient, migrate } = require('./_db');
 var { createHash } = require('node:crypto');
+var { verifyEditor, verifyService, isDesignerToken, isCustomerToken, newToken, storeForToken, storeForCapture, customerData } = require('./_lib/store-access.cjs');
 var { homepageComplete } = require('./_homepage-complete');
 
 function generateId() {
@@ -34,25 +35,36 @@ async function replacementDetails(db, matches, slug) {
   };
 }
 
-function generateShareToken() {
-  var chars = 'abcdefghijklmnopqrstuvwxyz0123456789';
-  var token = '';
-  for (var i = 0; i < 12; i++) {
-    token += chars.charAt(Math.floor(Math.random() * chars.length));
-  }
-  return token;
+async function issueCustomerToken(db, id) {
+  await db.execute({ sql: 'UPDATE stores SET customer_token = ? WHERE id = ? AND customer_token IS NULL',
+    args: [newToken('c_'), id] });
+  const result = await db.execute({ sql: 'SELECT customer_token FROM stores WHERE id = ?', args: [id] });
+  return result.rows[0]?.customer_token || null;
 }
 
 module.exports = async function handler(req, res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,DELETE,OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
   // Browser und Vercel Edge sollen Store Responses nicht cachen. Sonst
   // sieht der Operator nach einem Save oder Slug Wechsel u.U. eine alte
   // 404 Response per If-None-Match Revalidation (HTTP 304) und denkt der
   // Store fehlt, obwohl er längst in der DB liegt.
   res.setHeader('Cache-Control', 'no-store, must-revalidate');
   if (req.method === 'OPTIONS') return res.status(200).end();
+
+  req.query = req.query || {};
+  const editor = verifyEditor(req);
+  const service = req.method === 'GET' && verifyService(req);
+  const designer = isDesignerToken(req.query.shareToken) && req.method === 'GET';
+  const designerSave = !editor && req.method === 'POST' && isDesignerToken(req.body?.shareToken);
+  const capture = typeof req.query.captureToken === 'string' && req.method === 'GET';
+  const customer = (isCustomerToken(req.query.customerToken) && req.method === 'GET') || capture;
+  if (req.query.slug !== undefined) return res.status(404).json({ error: 'Dieser Vorschau-Link ist nicht gültig.' });
+  if (!editor && !service && !designer && !designerSave && !customer) {
+    return res.status(401).json({ error: 'Headquarter-Anmeldung oder gültiger Freigabelink erforderlich.' });
+  }
+  if (editor && req.method === 'GET' && req.query.access === '1') return res.status(200).json({ ok: true });
 
   var db = getClient();
 
@@ -61,6 +73,39 @@ module.exports = async function handler(req, res) {
     await migrate();
   } catch (e) {
     return res.status(500).json({ error: 'Database not available: ' + e.message });
+  }
+
+  // Capability requests are handled before the staff routes. Query parameters
+  // cannot turn a customer or designer link into a catalogue or an ID lookup.
+  if (customer || designer) {
+    try {
+      const row = capture ? await storeForCapture(db, req.query.captureToken)
+        : await storeForToken(db, customer ? req.query.customerToken : req.query.shareToken, customer ? 'customer' : 'designer');
+      if (!row) return res.status(404).json({ error: 'Dieser Freigabelink ist nicht gültig.' });
+      const data = JSON.parse(row.data);
+      return res.status(200).json(customer
+        ? { data: customerData(data), readOnly: true }
+        : { id: row.id, brandName: row.brand_name, data, readOnly: true });
+    } catch (error) {
+      return res.status(500).json({ error: 'Der Store konnte nicht geladen werden.' });
+    }
+  }
+
+  if (editor && req.method === 'POST' && req.body?.customerLink) {
+    const { id, customerLink } = req.body;
+    if (typeof id !== 'string' || !id || !['issue','revoke'].includes(customerLink)) {
+      return res.status(400).json({ error: 'Ungültige Vorschaufreigabe.' });
+    }
+    try {
+      if (customerLink === 'revoke') {
+        await db.execute({ sql: 'UPDATE stores SET customer_token = NULL WHERE id = ?', args: [id] });
+        return res.status(200).json({ revoked: true });
+      }
+      const token = await issueCustomerToken(db, id);
+      return token ? res.status(200).json({ token }) : res.status(404).json({ error: 'Store nicht gefunden.' });
+    } catch (error) {
+      return res.status(500).json({ error: 'Die Vorschau konnte nicht freigegeben werden.' });
+    }
   }
 
   // Check a new import before the editor or autosave can change the current store.
@@ -79,7 +124,7 @@ module.exports = async function handler(req, res) {
   // The generic listing endpoint stays lightweight for the Store Builder UI.
   if (req.method === 'GET' && req.query.completed === '1') {
     try {
-      var all = await db.execute('SELECT id, brand_name, data, share_token FROM stores ORDER BY updated_at DESC');
+      var all = await db.execute('SELECT id, brand_name, data FROM stores ORDER BY updated_at DESC');
       var eligible = [];
       var knownSlugs = new Set();
       for (var row of all.rows) {
@@ -88,8 +133,6 @@ module.exports = async function handler(req, res) {
         var store;
         try { store = JSON.parse(row.data); } catch (_) { continue; }
         if (!homepageComplete(store)) continue;
-        // Customer Preview supports both /customer/<token> and /<brand-slug>.
-        // Missing legacy share tokens must not hide already completed stores.
         knownSlugs.add(brandSlug);
         var home = store.pages[0];
         var heroTile = (home.sections || []).flatMap(s => s.tiles || []).find(t =>
@@ -101,7 +144,7 @@ module.exports = async function handler(req, res) {
         }
         eligible.push({
           id: row.id, brandName: row.brand_name,
-          shareToken: row.share_token || null, brandSlug,
+          brandSlug,
           preview: {banner: typeof banner === 'string' && /^https:\/\//.test(banner) ? banner : null},
           homepageComplete: true
         });
@@ -186,95 +229,13 @@ module.exports = async function handler(req, res) {
         id: row.id,
         brandName: row.brand_name,
         shareToken: row.share_token,
+        ...(service ? { storeIdentity: row.drive_identity || row.share_token || row.id } : {}),
         createdAt: row.created_at,
         updatedAt: row.updated_at,
         data: JSON.parse(row.data),
       });
     } catch (err) {
       return res.status(500).json({ error: err.message });
-    }
-  }
-
-  // GET /api/stores?slug=xxx — get store by brand name slug (read-only,
-  // für Customer Preview URLs nach dem Schema /<brand-slug>).
-  if (req.method === 'GET' && req.query.slug) {
-    try {
-      var slug = String(req.query.slug || '').trim().toLowerCase();
-      if (!slug) return res.status(400).json({ error: 'Empty slug' });
-      var listResult = await db.execute('SELECT id, brand_name, updated_at FROM stores ORDER BY updated_at DESC');
-      // Exakter Slug Match. Pro Brand existiert idealerweise nur ein Eintrag,
-      // ältere Duplikate aus früheren Bugs werden beim nächsten Save derselben
-      // Brand automatisch konsolidiert. Falls trotzdem mehrere Rows mit
-      // identischem Brand Slug existieren, gewinnt die zuletzt aktualisierte.
-      var available = [];
-      var match = null;
-      for (var i = 0; i < listResult.rows.length; i++) {
-        var row = listResult.rows[i];
-        var rowSlug = brandToSlug(row.brand_name);
-        if (!rowSlug) continue;
-        if (available.findIndex(function(a) { return a.slug === rowSlug; }) < 0) {
-          available.push({ slug: rowSlug, brandName: row.brand_name });
-        }
-        if (!match && rowSlug === slug) match = row;
-      }
-      if (!match) {
-        return res.status(404).json({
-          error: 'No store found for slug: ' + slug,
-          availableSlugs: available.slice(0, 50),
-        });
-      }
-      var fullResult = await db.execute({ sql: 'SELECT * FROM stores WHERE id = ?', args: [match.id] });
-      if (fullResult.rows.length === 0) return res.status(404).json({ error: 'Store not found' });
-      var row = fullResult.rows[0];
-      var parsedData;
-      try {
-        parsedData = JSON.parse(row.data);
-      } catch (parseErr) {
-        return res.status(500).json({ error: 'Store data is corrupted and could not be parsed.' });
-      }
-      if (!parsedData || !parsedData.pages) {
-        return res.status(500).json({ error: 'Store data is empty or incomplete.' });
-      }
-      return res.status(200).json({
-        id: row.id,
-        brandName: row.brand_name,
-        createdAt: row.created_at,
-        updatedAt: row.updated_at,
-        data: parsedData,
-        readOnly: true,
-      });
-    } catch (err) {
-      return res.status(500).json({ error: 'Database error: ' + err.message });
-    }
-  }
-
-  // GET /api/stores?shareToken=xxx — get store by share token (read-only, for designers)
-  if (req.method === 'GET' && req.query.shareToken) {
-    try {
-      var token = req.query.shareToken.trim();
-      if (!token) return res.status(400).json({ error: 'Empty share token' });
-      var result = await db.execute({ sql: 'SELECT * FROM stores WHERE share_token = ?', args: [token] });
-      if (result.rows.length === 0) return res.status(404).json({ error: 'Store not found for token: ' + token.slice(0, 4) + '...' });
-      var row = result.rows[0];
-      var parsedData;
-      try {
-        parsedData = JSON.parse(row.data);
-      } catch (parseErr) {
-        return res.status(500).json({ error: 'Store data is corrupted and could not be parsed.' });
-      }
-      if (!parsedData || !parsedData.pages) {
-        return res.status(500).json({ error: 'Store data is empty or incomplete.' });
-      }
-      return res.status(200).json({
-        id: row.id,
-        brandName: row.brand_name,
-        createdAt: row.created_at,
-        updatedAt: row.updated_at,
-        data: parsedData,
-        readOnly: true,
-      });
-    } catch (err) {
-      return res.status(500).json({ error: 'Database error: ' + err.message });
     }
   }
 
@@ -291,7 +252,9 @@ module.exports = async function handler(req, res) {
       var marketplace = storeData.marketplace || 'de';
       var pageCount = (storeData.pages || []).length;
       var productCount = (storeData.products || []).length;
-      var shareToken = body.shareToken || generateShareToken();
+      var shareToken = newToken('d_');
+      var customerToken = null;
+      var driveIdentity = null;
 
       // Wenn ein Brand Name vorliegt ist der Brand Slug die kanonische ID.
       // Damit ist pro Brand garantiert nur ein Eintrag in der Datenbank und
@@ -299,8 +262,19 @@ module.exports = async function handler(req, res) {
       var brandSlug = brandToSlug(brandName);
       // Keep the collision check, consolidation and write in one transaction.
       transaction = await db.transaction('write');
-      var existing = await transaction.execute('SELECT id, brand_name, share_token FROM stores');
-      var sameBrand = existing.rows.filter(function(row) { return brandSlug && brandToSlug(row.brand_name) === brandSlug; });
+      var existing = await transaction.execute('SELECT id, brand_name, share_token, customer_token, drive_identity FROM stores');
+      const requested = existing.rows.find(row => row.id === requestedId);
+      if (designerSave && (!requested || requested.share_token !== body.shareToken ||
+          requested.brand_name !== brandName || body.replaceExisting)) {
+        await transaction.rollback();
+        return res.status(403).json({ error: 'Dieser Designer-Link darf nur seinen eigenen Store bearbeiten.' });
+      }
+      if (requested) {
+        if (isDesignerToken(requested.share_token)) shareToken = requested.share_token;
+        customerToken = requested.customer_token;
+        driveIdentity = requested.drive_identity || requested.share_token || requested.id;
+      }
+      var sameBrand = designerSave ? [] : existing.rows.filter(function(row) { return brandSlug && brandToSlug(row.brand_name) === brandSlug; });
       if (sameBrand.length && (body.replaceExisting || sameBrand.some(function(row) { return row.id !== requestedId; }))) {
         var details = await replacementDetails(transaction, sameBrand, brandSlug);
         var confirmation = body.replaceExisting;
@@ -313,12 +287,18 @@ module.exports = async function handler(req, res) {
         }
       }
       var id;
-      if (brandSlug) {
+      if (designerSave) {
+        id = requestedId;
+      } else if (brandSlug) {
         id = brandSlug;
         // Alle anderen Rows der selben Brand und die alte zufällige ID
         // einsammeln und entfernen.
         var canonical = existing.rows.find(function(row) { return row.id === id; });
-        if (canonical && canonical.share_token) shareToken = canonical.share_token;
+        if (canonical) {
+          if (isDesignerToken(canonical.share_token)) shareToken = canonical.share_token;
+          customerToken = canonical.customer_token;
+          driveIdentity = canonical.drive_identity || canonical.share_token || canonical.id;
+        }
         var idsToDelete = [];
         var carriedShareToken = null;
         existing.rows.forEach(function(r) {
@@ -331,7 +311,7 @@ module.exports = async function handler(req, res) {
             // Wenn die Quelle einen shareToken hatte und der Body keinen
             // expliziten mitgeschickt hat, halten wir den bestehenden Token
             // fest, damit Designer Share Links nicht ungewollt brechen.
-            if (!body.shareToken && !carriedShareToken && r.share_token) {
+            if (!requested && !canonical && !carriedShareToken && isDesignerToken(r.share_token)) {
               carriedShareToken = r.share_token;
             }
           }
@@ -344,17 +324,25 @@ module.exports = async function handler(req, res) {
         id = requestedId || generateId();
       }
 
+      if (!driveIdentity) driveIdentity = shareToken;
+      if (body.replaceExisting) {
+        customerToken = null;
+        shareToken = newToken('d_');
+      }
       await transaction.execute({
-        sql: `INSERT INTO stores (id, brand_name, marketplace, data, share_token, page_count, product_count, updated_at)
-              VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'))
+        sql: `INSERT INTO stores (id, brand_name, marketplace, data, share_token, customer_token, drive_identity, page_count, product_count, updated_at)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
               ON CONFLICT(id) DO UPDATE SET
                 brand_name = excluded.brand_name,
                 marketplace = excluded.marketplace,
                 data = excluded.data,
+                share_token = excluded.share_token,
+                customer_token = excluded.customer_token,
+                drive_identity = excluded.drive_identity,
                 page_count = excluded.page_count,
                 product_count = excluded.product_count,
                 updated_at = datetime('now')`,
-        args: [id, brandName, marketplace, JSON.stringify(storeData), shareToken, pageCount, productCount],
+        args: [id, brandName, marketplace, JSON.stringify(storeData), shareToken, customerToken, driveIdentity, pageCount, productCount],
       });
 
       await transaction.commit();
