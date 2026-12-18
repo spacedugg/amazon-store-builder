@@ -1,6 +1,6 @@
 var { getClient, migrate } = require('./_db');
 var { createHash } = require('node:crypto');
-var { verifyEditor, verifyService, isDesignerToken, isCustomerToken, newToken, storeForToken, storeForCapture, customerData } = require('./_lib/store-access.cjs');
+var { verifyEditor, verifyService, isDesignerToken, isCustomerToken, newToken, storeForToken, storeForCapture, storeForCustomerSlug, customerData } = require('./_lib/store-access.cjs');
 var { homepageComplete } = require('./_homepage-complete');
 
 function generateId() {
@@ -59,8 +59,8 @@ module.exports = async function handler(req, res) {
   const designer = isDesignerToken(req.query.shareToken) && req.method === 'GET';
   const designerSave = !editor && req.method === 'POST' && isDesignerToken(req.body?.shareToken);
   const capture = typeof req.query.captureToken === 'string' && req.method === 'GET';
-  const customer = (isCustomerToken(req.query.customerToken) && req.method === 'GET') || capture;
-  if (req.query.slug !== undefined) return res.status(404).json({ error: 'Dieser Vorschau-Link ist nicht gültig.' });
+  const slugPreview = typeof req.query.slug === 'string' && req.method === 'GET';
+  const customer = (isCustomerToken(req.query.customerToken) && req.method === 'GET') || capture || slugPreview;
   if (!editor && !service && !designer && !designerSave && !customer) {
     return res.status(401).json({ error: 'Headquarter-Anmeldung oder gültiger Freigabelink erforderlich.' });
   }
@@ -80,7 +80,8 @@ module.exports = async function handler(req, res) {
   if (customer || designer) {
     try {
       const row = capture ? await storeForCapture(db, req.query.captureToken)
-        : await storeForToken(db, customer ? req.query.customerToken : req.query.shareToken, customer ? 'customer' : 'designer');
+        : slugPreview ? await storeForCustomerSlug(db, req.query.slug)
+          : await storeForToken(db, customer ? req.query.customerToken : req.query.shareToken, customer ? 'customer' : 'designer');
       if (!row) return res.status(404).json({ error: 'Dieser Freigabelink ist nicht gültig.' });
       const data = JSON.parse(row.data);
       return res.status(200).json(customer

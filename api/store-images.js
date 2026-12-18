@@ -1,5 +1,5 @@
 var { getClient, migrate } = require('./_db');
-const { verifyEditor, verifyService, storeForToken, storeForCapture, customerData } = require('./_lib/store-access.cjs');
+const { verifyEditor, verifyService, storeForToken, storeForCapture, storeForCustomerSlug, customerData } = require('./_lib/store-access.cjs');
 
 // Bild Speicher Endpoint, hash basiert. Bevorzugter Pfad fuer neue Bilder
 // ist der Vercel Blob Upload via /api/blob-upload (kein 4,5 MB Limit, kein
@@ -55,9 +55,10 @@ module.exports = async function handler(req, res) {
     try {
       if (!verifyEditor(req) && !verifyService(req)) {
         const query = req.query || {};
-        const customer = !!(query.customerToken || query.captureToken);
+        const customer = !!(query.customerToken || query.captureToken || query.slug);
         const row = query.captureToken ? await storeForCapture(db, query.captureToken)
-          : await storeForToken(db, customer ? query.customerToken : query.shareToken, customer ? 'customer' : 'designer');
+          : query.slug ? await storeForCustomerSlug(db, query.slug)
+            : await storeForToken(db, customer ? query.customerToken : query.shareToken, customer ? 'customer' : 'designer');
         if (!row) return res.status(401).json({ error: 'Kein Zugriff.' });
         const store = JSON.parse(row.data);
         const visible = customer ? customerData(store) : store;

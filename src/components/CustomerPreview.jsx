@@ -714,8 +714,9 @@ function CustomerSection({ section, products, marketplace, isMobile, pages, setA
   );
 }
 
-export default function CustomerPreview({ capture = false }) {
-  var identifier = window.location.pathname.split('/')[2];
+export default function CustomerPreview({ capture = false, slug }) {
+  var identifier = slug || window.location.pathname.split('/')[2];
+  var accessKey = slug ? 'slug' : capture ? 'captureToken' : 'customerToken';
 
   var [store, setStore] = useState(null);
   var [loading, setLoading] = useState(true);
@@ -743,7 +744,7 @@ export default function CustomerPreview({ capture = false }) {
       if (!silent) { setError('Kein Customer Identifier in der URL.'); setLoading(false); }
       return;
     }
-    var loader = loadCustomerStore(identifier, capture);
+    var loader = loadCustomerStore(identifier, accessKey);
     loader.then(function(result) {
       if (!result || !result.data) {
         setStore(null);
@@ -769,7 +770,7 @@ export default function CustomerPreview({ capture = false }) {
     }
     document.addEventListener('visibilitychange', onVisible);
     return function() { document.removeEventListener('visibilitychange', onVisible); };
-  }, [identifier, capture]);
+  }, [identifier, accessKey]);
 
   useEffect(function() {
     if (!moreOpen) return;
@@ -784,7 +785,7 @@ export default function CustomerPreview({ capture = false }) {
   // Der Kunde klickt eine Kachel an und schreibt, was geaendert werden soll.
   // ?nofeedback=1 blendet alles aus (zum Beispiel fuer die interne Ansicht).
   var feedbackEnabled = !capture && !/[?&]nofeedback=1(&|$)/.test(window.location.search);
-  var feedbackRef = { customerToken: identifier };
+  var feedbackRef = { [accessKey]: identifier };
   var [feedbackOn, setFeedbackOn] = useState(false); // erst auf Wunsch des Kunden, nie aufdraengen
   var [feedbackItems, setFeedbackItems] = useState([]);
   var [feedbackDialog, setFeedbackDialog] = useState(null);
