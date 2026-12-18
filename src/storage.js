@@ -258,13 +258,12 @@ export async function deleteSavedStore(id) {
   return true;
 }
 
-export async function loadCustomerStore(token, capture = false) {
-  const key = capture ? 'captureToken' : 'customerToken';
-  const response = await fetch('/api/stores?' + key + '=' + encodeURIComponent(token));
+export async function loadCustomerStore(identifier, key = 'customerToken') {
+  const response = await fetch('/api/stores?' + key + '=' + encodeURIComponent(identifier));
   if (response.status === 404) return null;
   if (!response.ok) throw new Error('Die Vorschau konnte nicht geladen werden.');
   const result = await response.json();
-  result.data = await inflateImagesIntoStore(result.data, { [key]: token });
+  result.data = await inflateImagesIntoStore(result.data, { [key]: identifier });
   return result;
 }
 

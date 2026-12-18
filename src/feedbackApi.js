@@ -31,7 +31,7 @@ async function readJson(resp) {
 
 // Der Kundenlink und der Designer-Link verwenden getrennte Freigaben.
 export async function loadFeedback(ref, opts) {
-  var send = ref.customerToken || opts?.forwarded ? fetch : staffFetch;
+  var send = ref.customerToken || ref.slug || opts?.forwarded ? fetch : staffFetch;
   var resp = await send('/api/feedback?' + qs(Object.assign({}, ref, opts || {})));
   return readJson(resp);
 }

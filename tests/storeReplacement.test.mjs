@@ -127,7 +127,7 @@ test('customer and capture links are limited to a read-only public store project
   const customerToken = issued.body.token;
   assert.match(customerToken,/^c_[A-Za-z0-9_-]{43}$/);
   assert.equal((await request('POST',{id:'arensberger',customerLink:'issue'})).body.token,customerToken);
-  for (const access of [{customerToken}, {captureToken:authorization('store-builder-capture','arensberger').slice(7)}]) {
+  for (const access of [{customerToken}, {slug:'arensberger'}, {captureToken:authorization('store-builder-capture','arensberger').slice(7)}]) {
     const preview = await request('GET',{}, {id:'other',completed:'1',...access}, '');
     assert.equal(preview.statusCode,200);
     assert.equal(preview.body.data.brandName,'Arensberger');
@@ -137,7 +137,9 @@ test('customer and capture links are limited to a read-only public store project
     assert.equal(Object.hasOwn(preview.body,'stores'),false);
   }
   assert.equal((await request('POST',{id:'arensberger',shareToken:customerToken,data}, {}, '')).statusCode,401);
+  assert.equal((await request('GET',{}, {slug:'unknown'}, '')).statusCode,404);
   await request('POST',{id:'arensberger',customerLink:'revoke'});
+  assert.equal((await request('GET',{}, {slug:'arensberger'}, '')).statusCode,404);
   assert.equal((await request('GET',{}, {customerToken}, '')).statusCode,404);
 }));
 

@@ -1,6 +1,6 @@
 var { getClient, migrate } = require('./_db');
 
-var { verifyEditor, storeForToken, isDesignerToken, isCustomerToken } = require('./_lib/store-access.cjs');
+var { verifyEditor, storeForToken, storeForCustomerSlug, isDesignerToken, isCustomerToken } = require('./_lib/store-access.cjs');
 
 var STATUS = ['neu', 'offen', 'erledigt'];
 var SCOPES = ['tile', 'page', 'store'];
@@ -16,6 +16,7 @@ function str(v, max) {
 }
 
 async function resolveStore(db, ref, staff) {
+  if (typeof ref.slug === 'string') return storeForCustomerSlug(db, ref.slug);
   if (ref.customerToken) return storeForToken(db, ref.customerToken, 'customer');
   if (!staff) return storeForToken(db, ref.shareToken, 'designer');
   if (typeof ref.shareToken !== 'string' || !ref.shareToken) return null;
@@ -55,7 +56,8 @@ module.exports = async function handler(req, res) {
   const query = req.query || {};
   const body = req.body || {};
   const ref = req.method === 'GET' ? query : body;
-  if (!staff && (query.counts || (!isCustomerToken(ref.customerToken) && !isDesignerToken(ref.shareToken)))) {
+  const customer = isCustomerToken(ref.customerToken) || (typeof ref.slug === 'string' && !!ref.slug);
+  if (!staff && (query.counts || (!customer && !isDesignerToken(ref.shareToken)))) {
     return res.status(401).json({ error: 'Kein Zugriff.' });
   }
   var db = getClient();
@@ -77,7 +79,7 @@ module.exports = async function handler(req, res) {
       }
       var store = await resolveStore(db, query, staff);
       if (!store) return res.status(404).json({ error: 'Store nicht gefunden.' });
-      var isTeam = !query.customerToken && !!query.shareToken;
+      var isTeam = !customer && !!query.shareToken;
       var rows = (await db.execute({
         sql: 'SELECT * FROM feedback WHERE store_id = ? ORDER BY created_at ASC, rowid ASC',
         args: [store.id],
@@ -93,7 +95,7 @@ module.exports = async function handler(req, res) {
 
     // ─── Neues Feedback ───
     if (req.method === 'POST') {
-      if (!staff && !body.customerToken) return res.status(403).json({ error: 'Kein Zugriff.' });
+      if (!staff && !customer) return res.status(403).json({ error: 'Kein Zugriff.' });
       var st = await resolveStore(db, body, staff);
       if (!st) return res.status(404).json({ error: 'Store nicht gefunden.' });
       var text = String(body.text == null ? '' : body.text).trim();

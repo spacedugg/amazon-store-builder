@@ -220,7 +220,8 @@ export async function inflateImagesIntoStore(store, access = {}) {
   // Parallel fetchen mit kleinem Concurrency Limit, damit der Browser
   // nicht 200 Requests gleichzeitig öffnet.
   var scope = access.customerToken ? '&customerToken=' + encodeURIComponent(access.customerToken)
-    : access.captureToken ? '&captureToken=' + encodeURIComponent(access.captureToken)
+    : access.slug ? '&slug=' + encodeURIComponent(access.slug)
+      : access.captureToken ? '&captureToken=' + encodeURIComponent(access.captureToken)
       : access.shareToken ? '&shareToken=' + encodeURIComponent(access.shareToken) : '';
   var imageFetch = scope ? fetch : staffFetch;
   var hashList = Array.from(neededHashes);

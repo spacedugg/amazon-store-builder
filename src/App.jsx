@@ -4,7 +4,7 @@ import { normaliseDesignReferences } from './designDirection.mjs';
 import { appendReferenceChoices } from './storeReferences.mjs';
 import { useState, useCallback, useEffect, useRef } from 'react';
 import { uid, emptyTile, emptyTileForLayout, LANGS, DOMAINS, validateStore, findLayout, LAYOUT_TILE_DIMS } from './constants';
-import { saveStore, loadSavedStores, loadStore, deleteSavedStore, autoSave, loadAutoSave, importStoreByShareLink, setSessionStore, getSessionStore, issueCustomerLink, revokeCustomerLink, shareBaseUrl } from './storage';
+import { saveStore, loadSavedStores, loadStore, deleteSavedStore, autoSave, loadAutoSave, importStoreByShareLink, setSessionStore, getSessionStore, brandToSlug, issueCustomerLink, revokeCustomerLink, shareBaseUrl } from './storage';
 import { checkStoreReplacement } from './importGuard';
 import { uploadFileToBlob } from './imageStorage';
 import { importBriefingToStore } from './briefingImport';
@@ -218,6 +218,7 @@ export default function App() {
   if (pathname === '/') return <EditorAccess><StoreBuilder /></EditorAccess>;
   if (pathname === '/admin/analyze') return <EditorAccess><AdminAnalyze /></EditorAccess>;
   if (pathname === '/admin/scraping-test') return <EditorAccess><AdminScrapingTest /></EditorAccess>;
+  if (/^\/[a-z0-9][a-z0-9-]*\/?$/.test(pathname)) return <CustomerPreview slug={pathname.split('/')[1]} />;
   return <main>Dieser Freigabelink ist ungültig oder wurde ersetzt.</main>;
 }
 
@@ -1785,7 +1786,8 @@ function StoreBuilder() {
 
   var [customerLink, setCustomerLink] = useState(null);
   var showCustomerLink = function(token, notes, id) {
-    var url = shareBaseUrl() + '/customer/' + token;
+    var slug = brandToSlug(savedCustomerRef.current.brandName);
+    var url = shareBaseUrl() + (slug === id ? '/' + slug : '/customer/' + token);
     setCustomerLink({ id: id, url: url });
     // Der Dialog erscheint sofort. Clipboard-Zugriff kann im iframe blockiert
     // oder verzögert sein und darf die Anzeige nicht aufhalten.

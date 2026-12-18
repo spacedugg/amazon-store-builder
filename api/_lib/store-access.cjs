@@ -27,6 +27,16 @@ async function storeForToken(db, token, role) {
   return result.rows[0] || null;
 }
 
+async function storeForCustomerSlug(db, slug) {
+  if (typeof slug !== 'string' || slug.length > 160 || !/^[a-z0-9][a-z0-9-]*$/.test(slug)) return null;
+  const result = await db.execute({
+    sql: 'SELECT * FROM stores WHERE id = ? AND customer_token IS NOT NULL',
+    args: [slug],
+  });
+  const row = result.rows[0];
+  return isCustomerToken(row?.customer_token) ? row : null;
+}
+
 const select = (obj, keys) => Object.fromEntries(keys.filter(key => obj?.[key] != null).map(key => [key, obj[key]]));
 const array = list => Array.isArray(list) ? list : [];
 const banner = ['headerBanner', 'headerBannerMobile', 'heroBannerDimensions', 'heroBannerMobileDimensions'];
@@ -51,4 +61,4 @@ function customerData(data) {
   };
 }
 
-module.exports = { verifyEditor, verifyService, isDesignerToken, isCustomerToken, newToken, storeForToken, storeForCapture, customerData };
+module.exports = { verifyEditor, verifyService, isDesignerToken, isCustomerToken, newToken, storeForToken, storeForCapture, storeForCustomerSlug, customerData };
